@@ -29,14 +29,13 @@ typedef struct {
 
 static ClockWidget *g_clock_widget = NULL;
 
+/* The settings store CSS weights (400 / 600 / 700); 600 is the "Medium" choice. Treat the value as a
+   weight, not an index: before, every stored value fell into "default" and the clock was always bold. */
 static const gchar *weight_idx_to_pango_str(gint w) {
-    switch (w) {
-        case 0: return "normal";
-        case 1: return "medium";
-        case 3: return "heavy";
-        case 2:
-        default: return "bold";
-    }
+    if (w >= 800) return "heavy";
+    if (w >= 700) return "bold";
+    if (w >= 500) return "medium";
+    return "normal";
 }
 
 /* index = Clock & Calendar ▸ Date Format (0–4 kept from before, so saved choices stay) */

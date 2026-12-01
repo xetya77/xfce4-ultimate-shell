@@ -250,6 +250,7 @@ typedef struct {
     gint                  dock_full_width_layout;
     gboolean               dock_show_trash;
     gboolean               dock_enabled;       /* FALSE: built-in dock never shown (use Plank etc.) */
+    gint                   topbar_name_gap;    /* macOS top bar: px between the system-menu icon and the app name */
     gboolean               topbar_app_icon;    /* macOS top bar: icon before the active app's name */
     gint                   dock_border_w;
     gint                   dock_radius_val;

@@ -116,6 +116,7 @@ static void gm_trace(const gchar *fmt, ...) {
 
 static GlobalMenuWidget *g_gm = NULL;
 static gboolean g_gm_show_app_icon = TRUE;
+static gint g_gm_name_gap = 12;
 
 /* =========================================================================
  * Overflow: menus that don't fit go into a "»" menu at the end (like macOS)
@@ -610,7 +611,7 @@ static void apply_clean_menubar_css(GtkWidget *menubar) {
             "  min-width: 0px;"
             "  min-height: 0px;"
             "  color: @theme_fg_color;"
-            "  font-weight: normal;"
+            "  font-weight: 500;"
             "  text-shadow: none;"
             "}"
             "button.ultimate-gm-title:hover {"
@@ -2899,8 +2900,9 @@ GtkWidget *global_menu_widget_new(UltimateWindowTracker *tracker) {
     gm->app_name_lbl = gtk_label_new(NULL);
     gtk_label_set_ellipsize(GTK_LABEL(gm->app_name_lbl), PANGO_ELLIPSIZE_END);
     gtk_label_set_max_width_chars(GTK_LABEL(gm->app_name_lbl), 24);
-    gtk_widget_set_margin_start(gm->app_name_lbl, 4);
-    gtk_widget_set_margin_end(gm->app_name_lbl, 4);
+    gtk_widget_set_margin_start(gm->app_name_lbl, g_gm_name_gap);
+    gtk_widget_set_margin_end(gm->app_name_lbl, 0);
+    gtk_label_set_xalign(GTK_LABEL(gm->app_name_lbl), 0.0f);   /* spare width goes to the right, not between icon and name */
 
     /* icon + name share one click target: clicking the badge opens the app menu too */
     GtkWidget *name_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -2957,4 +2959,10 @@ void global_menu_set_show_app_icon(gboolean show) {
         if (!show) gtk_widget_hide(g_gm->app_icon);
         else { gtk_widget_show(g_gm->app_icon); refresh_active_app_bold_title(g_gm); }
     }
+}
+
+void global_menu_set_name_gap(gint px) {
+    g_gm_name_gap = CLAMP(px, 0, 40);
+    if (g_gm && GTK_IS_WIDGET(g_gm->app_name_lbl))
+        gtk_widget_set_margin_start(g_gm->app_name_lbl, g_gm_name_gap);
 }

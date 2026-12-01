@@ -846,11 +846,21 @@ GtkWidget *notifications_widget_new(void) {
         }
     }
 
-    nc->bus_owner_id = g_bus_own_name(
-        G_BUS_TYPE_SESSION, "org.freedesktop.Notifications",
-        G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT | G_BUS_NAME_OWNER_FLAGS_REPLACE,
-        on_notif_bus_acquired, NULL, NULL, nc, NULL
-    );
+    /* Settings ▸ Notifications ▸ "Use xfce4-notifyd for pop-ups": do not claim the
+       org.freedesktop.Notifications name at all, so xfce4-notifyd keeps showing the pop-ups.
+       Read once at start-up: restart the panel (xfce4-panel -r) after changing it. */
+    gboolean use_notifyd = FALSE;
+    {
+        XfconfChannel *ch = xfconf_channel_get("xfce4-panel");
+        if (ch) use_notifyd = xfconf_channel_get_bool(ch, "/plugins/ultimateshell/notif_use_xfce4_notifyd", FALSE);
+    }
+    if (!use_notifyd) {
+        nc->bus_owner_id = g_bus_own_name(
+            G_BUS_TYPE_SESSION, "org.freedesktop.Notifications",
+            G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT | G_BUS_NAME_OWNER_FLAGS_REPLACE,
+            on_notif_bus_acquired, NULL, NULL, nc, NULL
+        );
+    }
 
     return nc->bell_btn;
 }

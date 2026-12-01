@@ -494,6 +494,7 @@ static void save_settings_to_xfconf(UltimateShell *shell) {
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/dock_show_trash", shell->dock_show_trash);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/dock_enabled", shell->dock_enabled);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/topbar_app_icon", shell->topbar_app_icon);
+    xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/topbar_name_gap", shell->topbar_name_gap);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/dock_border_w", shell->dock_border_w);
     xfconf_channel_set_string(shell->channel, "/plugins/ultimateshell/dock_border_color", shell->dock_border_color ? shell->dock_border_color : "#3894FF");
     xfconf_channel_set_string(shell->channel, "/plugins/ultimateshell/dock_launchpad_icon", shell->dock_launchpad_icon ? shell->dock_launchpad_icon : "");
@@ -759,6 +760,8 @@ static void load_settings_from_xfconf(UltimateShell *shell) {
     shell->dock_enabled = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/dock_enabled", TRUE) : TRUE;
     shell->topbar_app_icon = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/topbar_app_icon", TRUE) : TRUE;
     global_menu_set_show_app_icon(shell->topbar_app_icon);
+    shell->topbar_name_gap = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/topbar_name_gap", 12), 0, 40) : 12;
+    global_menu_set_name_gap(shell->topbar_name_gap);
     shell->dock_border_w = shell->channel ? xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/dock_border_w", 1) : 1;
     shell->dock_border_color = shell->channel ? xfconf_channel_get_string(shell->channel, "/plugins/ultimateshell/dock_border_color", "#3894FF") : g_strdup("#3894FF");
     shell->dock_launchpad_icon = shell->channel ? xfconf_channel_get_string(shell->channel, "/plugins/ultimateshell/dock_launchpad_icon", "") : g_strdup("");
@@ -1565,7 +1568,7 @@ void shell_apply_layout(UltimateShell *shell, ShellLayoutMode new_mode) {
         gtk_widget_show_all(shell->taskbar_box);
     }
     if (shell->left_box)
-        gtk_box_set_spacing(GTK_BOX(shell->left_box), is_mac ? 6 : CLAMP(shell->tb_icon_spacing, 0, 24));
+        gtk_box_set_spacing(GTK_BOX(shell->left_box), is_mac ? (gnome ? 6 : 0) : CLAMP(shell->tb_icon_spacing, 0, 24));
 
     if (shell->windowck_widget) {
         GtkWidget *w_parent = gtk_widget_get_parent(shell->windowck_widget);
@@ -2603,6 +2606,12 @@ static void on_topbar_app_icon_toggled(GtkToggleButton *btn, UltimateShell *shel
     save_settings_to_xfconf(shell);
 }
 
+static void on_topbar_name_gap_spin(GtkSpinButton *spin, UltimateShell *shell) {
+    shell->topbar_name_gap = gtk_spin_button_get_value_as_int(spin);
+    global_menu_set_name_gap(shell->topbar_name_gap);
+    save_settings_to_xfconf(shell);
+}
+
 static void on_dock_trash_toggled(GtkToggleButton *btn, UltimateShell *shell) {
     shell->dock_show_trash = gtk_toggle_button_get_active(btn);
     dock_window_apply_settings(shell);
@@ -2777,6 +2786,11 @@ static void on_show_desktop_toggled(GtkToggleButton *btn, UltimateShell *shell) 
     shell->show_desktop_enabled = gtk_toggle_button_get_active(btn);
     shell_apply_layout(shell, shell->mode);
     save_settings_to_xfconf(shell);
+}
+
+static void on_notif_use_notifyd_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    if (shell && shell->channel)
+        xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/notif_use_xfce4_notifyd", gtk_toggle_button_get_active(btn));
 }
 
 static void on_show_notif_toggled(GtkToggleButton *btn, UltimateShell *shell) {
@@ -4979,6 +4993,12 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
     g_signal_connect(chk_n, "toggled", G_CALLBACK(on_show_notif_toggled), shell);
     gtk_box_pack_start(GTK_BOX(vbox_notif), chk_n, FALSE, FALSE, 0);
 
+    GtkWidget *chk_nd = gtk_check_button_new_with_label("Use xfce4-notifyd for pop-ups (restart the panel to apply: xfce4-panel -r)");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_nd),
+        shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/notif_use_xfce4_notifyd", FALSE) : FALSE);
+    g_signal_connect(chk_nd, "toggled", G_CALLBACK(on_notif_use_notifyd_toggled), shell);
+    gtk_box_pack_start(GTK_BOX(vbox_notif), chk_nd, FALSE, FALSE, 0);
+
     GtkWidget *chk_sd = gtk_check_button_new_with_label("Show 'Show Desktop' Corner Strip (Windows Mode)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_sd), shell->show_desktop_enabled);
     g_signal_connect(chk_sd, "toggled", G_CALLBACK(on_show_desktop_toggled), shell);
@@ -5136,6 +5156,8 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_tbicon), shell->topbar_app_icon);
     g_signal_connect(chk_tbicon, "toggled", G_CALLBACK(on_topbar_app_icon_toggled), shell);
     gtk_box_pack_start(GTK_BOX(vbox_top), chk_tbicon, FALSE, FALSE, 0);
+    add_spin_setting_row(vbox_top, "Gap between System Menu Icon and App Name (0 – 40 px):", 0, 40, 1,
+                         shell->topbar_name_gap, G_CALLBACK(on_topbar_name_gap_spin), shell);
 
     GtkWidget *chk_wck = gtk_check_button_new_with_label("Enable Windowck Buttons on Top Bar (macOS Mode)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_wck), shell->winck_enabled);
@@ -5938,7 +5960,7 @@ static void ultimate_shell_construct(XfcePanelPlugin *plugin) {
     shell->windowck_widget = windowck_widget_new(shell->tracker);
     shell->global_menu_widget = global_menu_widget_new(shell->tracker);
     gtk_box_pack_start(GTK_BOX(shell->mac_top_Controls_box), shell->windowck_widget, FALSE, FALSE, 4);
-    gtk_box_pack_start(GTK_BOX(shell->mac_top_Controls_box), shell->global_menu_widget, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(shell->mac_top_Controls_box), shell->global_menu_widget, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(shell->left_box), shell->mac_top_Controls_box, FALSE, FALSE, 0);
     shell->app_title_widget = app_title_new(shell);      /* GNOME mode only */
     gtk_box_pack_start(GTK_BOX(shell->left_box), shell->app_title_widget, FALSE, FALSE, 0);
