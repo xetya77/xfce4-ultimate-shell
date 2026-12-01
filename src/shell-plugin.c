@@ -2788,6 +2788,11 @@ static void on_show_desktop_toggled(GtkToggleButton *btn, UltimateShell *shell) 
     save_settings_to_xfconf(shell);
 }
 
+static void on_notif_use_notifyd_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    if (shell && shell->channel)
+        xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/notif_use_xfce4_notifyd", gtk_toggle_button_get_active(btn));
+}
+
 static void on_show_notif_toggled(GtkToggleButton *btn, UltimateShell *shell) {
     shell->show_notif_icon = gtk_toggle_button_get_active(btn);
     shell_apply_layout(shell, shell->mode);
@@ -4987,6 +4992,12 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_n), shell->show_notif_icon);
     g_signal_connect(chk_n, "toggled", G_CALLBACK(on_show_notif_toggled), shell);
     gtk_box_pack_start(GTK_BOX(vbox_notif), chk_n, FALSE, FALSE, 0);
+
+    GtkWidget *chk_nd = gtk_check_button_new_with_label("Use xfce4-notifyd for pop-ups (restart the panel to apply: xfce4-panel -r)");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_nd),
+        shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/notif_use_xfce4_notifyd", FALSE) : FALSE);
+    g_signal_connect(chk_nd, "toggled", G_CALLBACK(on_notif_use_notifyd_toggled), shell);
+    gtk_box_pack_start(GTK_BOX(vbox_notif), chk_nd, FALSE, FALSE, 0);
 
     GtkWidget *chk_sd = gtk_check_button_new_with_label("Show 'Show Desktop' Corner Strip (Windows Mode)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_sd), shell->show_desktop_enabled);
