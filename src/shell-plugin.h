@@ -249,6 +249,8 @@ typedef struct {
     gint                   dock_style;        /* 0 = macOS dock, 1 = Ubuntu dock (left, full height, no zoom) */
     gint                  dock_full_width_layout;
     gboolean               dock_show_trash;
+    gboolean               dock_enabled;       /* FALSE: built-in dock never shown (use Plank etc.) */
+    gboolean               topbar_app_icon;    /* macOS top bar: icon before the active app's name */
     gint                   dock_border_w;
     gint                   dock_radius_val;
     gint                   dock_pad_h;

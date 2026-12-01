@@ -115,6 +115,7 @@ static void gm_trace(const gchar *fmt, ...) {
 }
 
 static GlobalMenuWidget *g_gm = NULL;
+static gboolean g_gm_show_app_icon = TRUE;
 
 /* =========================================================================
  * Overflow: menus that don't fit go into a "»" menu at the end (like macOS)
@@ -464,6 +465,8 @@ static WnckWindow *get_valid_active_win(GlobalMenuWidget *gm) {
    matching the "Finder" name the bar shows when nothing is focused. */
 static void gm_set_app_icon(GlobalMenuWidget *gm, WnckWindow *win) {
     if (!gm || !GTK_IS_IMAGE(gm->app_icon)) return;
+    if (!g_gm_show_app_icon) { gtk_widget_hide(gm->app_icon); return; }
+    gtk_widget_show(gm->app_icon);
     const gint size = 16;
 
     GdkPixbuf *pb = win ? wnck_window_get_icon(win) : NULL;   /* owned by wnck */
@@ -2946,4 +2949,12 @@ GtkWidget *global_menu_widget_new(UltimateWindowTracker *tracker) {
     on_active_window_changed(tracker->screen, NULL, gm);
     gm_grab_hotkey(gm);
     return gm->holder_box;
+}
+
+void global_menu_set_show_app_icon(gboolean show) {
+    g_gm_show_app_icon = show;
+    if (g_gm && GTK_IS_IMAGE(g_gm->app_icon)) {
+        if (!show) gtk_widget_hide(g_gm->app_icon);
+        else { gtk_widget_show(g_gm->app_icon); refresh_active_app_bold_title(g_gm); }
+    }
 }

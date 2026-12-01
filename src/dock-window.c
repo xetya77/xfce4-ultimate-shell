@@ -1179,6 +1179,11 @@ static gboolean is_any_shell_popup_open(UltimateShell *shell, gboolean *out_fs_l
 static gboolean dock_autohide_tick(gpointer user_data) {
     UltimateShell *shell = (UltimateShell *)user_data;
     if (shell->mode != LAYOUT_MACOS || !shell->dock_window) return G_SOURCE_CONTINUE;
+    if (!shell->dock_enabled) {
+        if (gtk_widget_get_visible(shell->dock_window)) gtk_widget_hide(shell->dock_window);
+        update_dock_x11_struts(shell);
+        return G_SOURCE_CONTINUE;
+    }
 
     if (!shell->tracker || !shell->tracker->screen) return G_SOURCE_CONTINUE;
     WnckWindow *active_fs = wnck_screen_get_active_window(shell->tracker->screen);
@@ -1385,6 +1390,11 @@ static void on_trash_clicked(GtkButton *btn, gpointer user_data) {
 
 void dock_window_apply_settings(UltimateShell *shell) {
     if (!shell || !shell->dock_window) return;
+    if (!shell->dock_enabled) {
+        gtk_widget_hide(shell->dock_window);
+        update_dock_x11_struts(shell);
+        return;
+    }
 
     gint icon_sz = CLAMP(shell->dock_icon_size, 24, 64);
     update_dock_special_icon_masters(shell, icon_sz);

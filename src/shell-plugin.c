@@ -492,6 +492,8 @@ static void save_settings_to_xfconf(UltimateShell *shell) {
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/dock_style", shell->dock_style);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/dock_full_width_layout", shell->dock_full_width_layout);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/dock_show_trash", shell->dock_show_trash);
+    xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/dock_enabled", shell->dock_enabled);
+    xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/topbar_app_icon", shell->topbar_app_icon);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/dock_border_w", shell->dock_border_w);
     xfconf_channel_set_string(shell->channel, "/plugins/ultimateshell/dock_border_color", shell->dock_border_color ? shell->dock_border_color : "#3894FF");
     xfconf_channel_set_string(shell->channel, "/plugins/ultimateshell/dock_launchpad_icon", shell->dock_launchpad_icon ? shell->dock_launchpad_icon : "");
@@ -754,6 +756,9 @@ static void load_settings_from_xfconf(UltimateShell *shell) {
         shell->dock_pos = DOCK_POS_LEFT; shell->dock_full_width = TRUE; shell->dock_magnify = FALSE;
     }
     shell->dock_show_trash = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/dock_show_trash", TRUE) : TRUE;
+    shell->dock_enabled = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/dock_enabled", TRUE) : TRUE;
+    shell->topbar_app_icon = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/topbar_app_icon", TRUE) : TRUE;
+    global_menu_set_show_app_icon(shell->topbar_app_icon);
     shell->dock_border_w = shell->channel ? xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/dock_border_w", 1) : 1;
     shell->dock_border_color = shell->channel ? xfconf_channel_get_string(shell->channel, "/plugins/ultimateshell/dock_border_color", "#3894FF") : g_strdup("#3894FF");
     shell->dock_launchpad_icon = shell->channel ? xfconf_channel_get_string(shell->channel, "/plugins/ultimateshell/dock_launchpad_icon", "") : g_strdup("");
@@ -1666,7 +1671,7 @@ void shell_apply_layout(UltimateShell *shell, ShellLayoutMode new_mode) {
     workspace_indicator_apply_settings(shell);   /* after every show_all above */
 
     if (shell->dock_window) {
-        if (is_mac) {
+        if (is_mac && shell->dock_enabled) {
             gtk_widget_show_all(shell->dock_window);
             if (!shell->dock_show_trash && shell->dock_trash_btn) gtk_widget_hide(shell->dock_trash_btn);
             dock_window_apply_settings(shell);
@@ -2575,6 +2580,26 @@ static void on_dock_fw_layout_changed(GtkComboBox *combo, UltimateShell *shell) 
 static void on_dock_full_toggled(GtkToggleButton *btn, UltimateShell *shell) {
     shell->dock_full_width = gtk_toggle_button_get_active(btn);
     dock_window_apply_settings(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_dock_enabled_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    shell->dock_enabled = gtk_toggle_button_get_active(btn);
+    if (shell->dock_window) {
+        if (shell->dock_enabled && shell->mode == LAYOUT_MACOS) {
+            gtk_widget_show_all(shell->dock_window);
+            if (!shell->dock_show_trash && shell->dock_trash_btn) gtk_widget_hide(shell->dock_trash_btn);
+        } else {
+            gtk_widget_hide(shell->dock_window);
+        }
+        dock_window_apply_settings(shell);
+    }
+    save_settings_to_xfconf(shell);
+}
+
+static void on_topbar_app_icon_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    shell->topbar_app_icon = gtk_toggle_button_get_active(btn);
+    global_menu_set_show_app_icon(shell->topbar_app_icon);
     save_settings_to_xfconf(shell);
 }
 
@@ -4970,6 +4995,11 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
     gtk_widget_set_halign(lbl_dock, GTK_ALIGN_START);
     gtk_box_pack_start(GTK_BOX(vbox_dock), lbl_dock, FALSE, FALSE, 0);
 
+    GtkWidget *dock_en_chk = gtk_check_button_new_with_label("Show Dock (uncheck to hide the built-in dock, e.g. when using Plank)");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(dock_en_chk), shell->dock_enabled);
+    g_signal_connect(dock_en_chk, "toggled", G_CALLBACK(on_dock_enabled_toggled), shell);
+    gtk_box_pack_start(GTK_BOX(vbox_dock), dock_en_chk, FALSE, FALSE, 0);
+
     GtkWidget *dstyle_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_pack_start(GTK_BOX(dstyle_hbox), gtk_label_new("Dock Style:"), FALSE, FALSE, 0);
     GtkWidget *combo_dstyle = gtk_combo_box_text_new();
@@ -5101,6 +5131,11 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
     gtk_label_set_markup(GTK_LABEL(lbl_wck), "<b>Window Buttons (– + ×) on the Top Bar</b>");
     gtk_widget_set_halign(lbl_wck, GTK_ALIGN_START);
     gtk_box_pack_start(GTK_BOX(vbox_top), lbl_wck, FALSE, FALSE, 0);
+
+    GtkWidget *chk_tbicon = gtk_check_button_new_with_label("Show App Icon before the Active App Name on Top Bar");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_tbicon), shell->topbar_app_icon);
+    g_signal_connect(chk_tbicon, "toggled", G_CALLBACK(on_topbar_app_icon_toggled), shell);
+    gtk_box_pack_start(GTK_BOX(vbox_top), chk_tbicon, FALSE, FALSE, 0);
 
     GtkWidget *chk_wck = gtk_check_button_new_with_label("Enable Windowck Buttons on Top Bar (macOS Mode)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_wck), shell->winck_enabled);
