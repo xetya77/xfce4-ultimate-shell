@@ -20,7 +20,11 @@ else
     SUITE=$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-${ID}${VERSION_ID}}")
 fi
 [ -n "$SUITE" ] || SUITE=local
-FULLVER="${VER}-1~${SUITE}"
+# Every build gets a higher version than the last (CI run number, else the build time), so
+# `apt install ./file.deb` really replaces the installed package instead of answering
+# "already the newest version". "+bNNN" sorts above the plain "-1~suite" of older builds.
+STAMP=${GITHUB_RUN_NUMBER:-$(date +%Y%m%d%H%M)}
+FULLVER="${VER}-1+b${STAMP}~${SUITE}"
 OUT="$SRC/${PKG}_${FULLVER}_${ARCH}.deb"
 
 for tool in meson ninja dpkg-deb dpkg-shlibdeps strip; do
