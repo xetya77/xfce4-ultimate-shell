@@ -505,6 +505,19 @@ static void gm_set_app_icon(GlobalMenuWidget *gm, WnckWindow *win) {
     gtk_image_set_from_icon_name(GTK_IMAGE(gm->app_icon), "application-x-executable", GTK_ICON_SIZE_MENU);
 }
 
+/* Reserve exactly the pixel width of the (bold) name, so the menus start right after it.
+   gtk_label_set_width_chars() reserves an average-character width per char, which leaves a
+   wide empty gap before "File" for names with narrow letters. */
+static void gm_fit_app_name(GlobalMenuWidget *gm, const gchar *markup) {
+    gint w = 0;
+    PangoLayout *lay = gtk_widget_create_pango_layout(gm->app_name_lbl, NULL);
+    pango_layout_set_markup(lay, markup, -1);
+    pango_layout_get_pixel_size(lay, &w, NULL);
+    g_object_unref(lay);
+    gtk_label_set_width_chars(GTK_LABEL(gm->app_name_lbl), -1);
+    gtk_widget_set_size_request(gm->app_name_lbl, CLAMP(w + 2, 8, 360), -1);
+}
+
 static void refresh_active_app_bold_title(GlobalMenuWidget *gm) {
     if (!gm || !GTK_IS_LABEL(gm->app_name_lbl)) return;
     WnckWindow *win = get_valid_active_win(gm);
@@ -512,7 +525,7 @@ static void refresh_active_app_bold_title(GlobalMenuWidget *gm) {
     if (!win) {
         gtk_label_set_markup(GTK_LABEL(gm->app_name_lbl), "<b>Finder</b>");
         gtk_widget_set_tooltip_text(gm->app_name_eb, "Finder (Desktop)");
-        gtk_label_set_width_chars(GTK_LABEL(gm->app_name_lbl), 6);
+        gm_fit_app_name(gm, "<b>Finder</b>");
         return;
     }
 
@@ -527,12 +540,12 @@ static void refresh_active_app_bold_title(GlobalMenuWidget *gm) {
 
     gchar *markup = g_markup_printf_escaped("<b>%s</b>", best);
     gtk_label_set_markup(GTK_LABEL(gm->app_name_lbl), markup);
-    g_free(markup);
 
-    /* Keep the whole app name visible (up to 24 characters), like macOS: an
-       ellipsized label may otherwise shrink to "..." when the window buttons
-       join the top bar on a maximized window. The menus give way instead. */
-    gtk_label_set_width_chars(GTK_LABEL(gm->app_name_lbl), (gint)MIN(g_utf8_strlen(best, -1) + 1, 25));   /* +1: the name is bold */
+    /* Keep the whole app name visible, like macOS: an ellipsized label may otherwise
+       shrink to "..." when the window buttons join the top bar on a maximized window.
+       The menus give way instead. */
+    gm_fit_app_name(gm, markup);
+    g_free(markup);
 
     gtk_widget_set_tooltip_text(gm->app_name_eb, win_title ? win_title : best);
 }
