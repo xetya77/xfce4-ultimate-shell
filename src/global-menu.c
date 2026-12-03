@@ -747,6 +747,102 @@ static gchar *pretty_from_class(const gchar *cls) {
     return s;
 }
 
+/* Chromium-based web apps (Mint "Web Apps", Brave/Chrome "Install as app") are the *same*
+   browser binary: only the command line tells them apart (--user-data-dir / --class / --app).
+   Read the window's process command line and match it against the Exec= line of the .desktop
+   files, so a web app is named after its own launcher ("Claude"), not after the browser. */
+static gchar *window_cmd_signature(WnckWindow *win) {
+    gint pid = wnck_window_get_pid(win);
+    if (pid <= 0) return NULL;
+    gchar *path = g_strdup_printf("/proc/%d/cmdline", pid);
+    gchar *data = NULL; gsize len = 0;
+    gboolean ok = g_file_get_contents(path, &data, &len, NULL);
+    g_free(path);
+    if (!ok || !data) return NULL;
+    GString *sig = g_string_new(NULL);
+    for (gsize i = 0; i < len; ) {
+        const gchar *tok = data + i;
+        gsize tl = strlen(tok);
+        if (g_str_has_prefix(tok, "--user-data-dir=") || g_str_has_prefix(tok, "--class=") || g_str_has_prefix(tok, "--app=")) {
+            if (sig->len) g_string_append_c(sig, '\n');
+            g_string_append(sig, tok);
+        }
+        i += tl + 1;
+    }
+    g_free(data);
+    if (!sig->len) { g_string_free(sig, TRUE); return NULL; }
+    return g_string_free(sig, FALSE);
+}
+
+static gchar *name_from_cmd_signature(const gchar *sig) {
+    static const gchar *const prefixes[] = { "--user-data-dir=", "--class=", "--app=", NULL };
+    gchar **lines = g_strsplit(sig, "\n", -1);
+    gchar *name = NULL;
+    GList *all = g_app_info_get_all();
+    for (gint pi = 0; prefixes[pi] && !name; pi++) {
+        for (gint li = 0; lines[li] && !name; li++) {
+            if (!g_str_has_prefix(lines[li], prefixes[pi])) continue;
+            for (GList *l = all; l && !name; l = l->next) {
+                if (!G_IS_DESKTOP_APP_INFO(l->data)) continue;
+                gchar *exec = g_desktop_app_info_get_string(G_DESKTOP_APP_INFO(l->data), "Exec");
+                if (!exec) continue;
+                GString *plain = g_string_new(NULL);                 /* Exec= may quote the value */
+                for (const gchar *c = exec; *c; c++) if (*c != '"' && *c != '\'') g_string_append_c(plain, *c);
+                if (strstr(plain->str, lines[li]))
+                    name = g_strdup(g_app_info_get_name(l->data));
+                g_string_free(plain, TRUE);
+                g_free(exec);
+            }
+        }
+    }
+    g_list_free_full(all, g_object_unref);
+    g_strfreev(lines);
+    return name;
+}
+
+/* Web apps made with `brave --app=<url>` (Web Apps / webapp-manager, profile NOT isolated) share the
+   browser's window class and process. Chromium names such a window after the URL (WM_CLASS
+   instance like "claude.ai" or "claude.ai__chat"), so find the .desktop whose Exec has
+   --app=<url> with that host, and use its Name. The longest matching host wins. */
+static gchar *app_name_from_app_url(const gchar *inst) {
+    if (!inst || !strchr(inst, '.')) return NULL;
+    gchar *inst_lc = g_ascii_strdown(inst, -1);
+    gchar *best = NULL;
+    gsize best_len = 0;
+    GList *all = g_app_info_get_all();
+    for (GList *l = all; l; l = l->next) {
+        if (!G_IS_DESKTOP_APP_INFO(l->data)) continue;
+        GDesktopAppInfo *di = G_DESKTOP_APP_INFO(l->data);
+        gchar *exec = g_desktop_app_info_get_string(di, "Exec");
+        if (!exec) continue;
+        const gchar *p = strstr(exec, "--app=");
+        if (p) {
+            p += 6;
+            while (*p == '"' || *p == '\'') p++;
+            if (g_str_has_prefix(p, "https://")) p += 8;
+            else if (g_str_has_prefix(p, "http://")) p += 7;
+            else p = NULL;
+        }
+        if (p) {
+            gsize n = 0;
+            while (p[n] && p[n] != '/' && p[n] != ':' && p[n] != '"' && p[n] != '\'' && !g_ascii_isspace(p[n])) n++;
+            if (n >= 3 && n > best_len) {
+                gchar *host = g_ascii_strdown(p, (gssize)n);
+                if (strstr(inst_lc, host)) {
+                    g_free(best);
+                    best = g_strdup(g_app_info_get_name(G_APP_INFO(di)));
+                    best_len = n;
+                }
+                g_free(host);
+            }
+        }
+        g_free(exec);
+    }
+    g_list_free_full(all, g_object_unref);
+    g_free(inst_lc);
+    return best;
+}
+
 static const gchar *app_display_name_for_window(WnckWindow *win) {
     if (!win) return "Application";
     const gchar *cls = wnck_window_get_class_group_name(win);
@@ -754,15 +850,19 @@ static const gchar *app_display_name_for_window(WnckWindow *win) {
     /* Cache per class AND instance: a Brave/Chrome web app (PWA) shares the browser's window
        class ("Brave-browser") but has its own instance ("crx_<id>" / "brave-<id>-Default"),
        so a class-only key would show the browser's name for the web app. */
-    gchar *key = g_strdup_printf("%s|%s", cls ? cls : "", inst ? inst : "");
+    gchar *sig = window_cmd_signature(win);
+    gchar *key = g_strdup_printf("%s|%s|%s", cls ? cls : "", inst ? inst : "", sig ? sig : "");
     if (!g_app_name_cache) g_app_name_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     const gchar *hit = g_hash_table_lookup(g_app_name_cache, key);
-    if (hit) { g_free(key); return hit; }
+    if (hit) { g_free(key); g_free(sig); return hit; }
 
     gchar *name = NULL;
+    /* -1. Web apps: match the launcher's Exec= against the process command line */
+    if (sig) name = name_from_cmd_signature(sig);
+    g_free(sig);
     /* 0. A window whose instance differs from its class (web apps): the .desktop file of that
           app has StartupWMClass == instance (or is named <instance>.desktop) and its own Name. */
-    if (inst && inst[0] && (!cls || g_ascii_strcasecmp(inst, cls) != 0)) {
+    if (!name && inst && inst[0] && (!cls || g_ascii_strcasecmp(inst, cls) != 0)) {
         GList *all = g_app_info_get_all();
         for (GList *l = all; l && !name; l = l->next) {
             if (!G_IS_DESKTOP_APP_INFO(l->data)) continue;
@@ -780,6 +880,7 @@ static const gchar *app_display_name_for_window(WnckWindow *win) {
             g_free(id); g_free(lc);
         }
     }
+    if (!name) name = app_name_from_app_url(inst);
     /* 1. <class>.desktop / <instance>.desktop (lower-case) */
     const gchar *cands[] = { cls, inst, NULL };
     for (gint i = 0; cands[i] && !name; i++) {
