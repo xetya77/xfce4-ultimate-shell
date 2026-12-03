@@ -751,12 +751,35 @@ static const gchar *app_display_name_for_window(WnckWindow *win) {
     if (!win) return "Application";
     const gchar *cls = wnck_window_get_class_group_name(win);
     const gchar *inst = wnck_window_get_class_instance_name(win);
-    const gchar *key = (cls && cls[0]) ? cls : ((inst && inst[0]) ? inst : "");
+    /* Cache per class AND instance: a Brave/Chrome web app (PWA) shares the browser's window
+       class ("Brave-browser") but has its own instance ("crx_<id>" / "brave-<id>-Default"),
+       so a class-only key would show the browser's name for the web app. */
+    gchar *key = g_strdup_printf("%s|%s", cls ? cls : "", inst ? inst : "");
     if (!g_app_name_cache) g_app_name_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     const gchar *hit = g_hash_table_lookup(g_app_name_cache, key);
-    if (hit) return hit;
+    if (hit) { g_free(key); return hit; }
 
     gchar *name = NULL;
+    /* 0. A window whose instance differs from its class (web apps): the .desktop file of that
+          app has StartupWMClass == instance (or is named <instance>.desktop) and its own Name. */
+    if (inst && inst[0] && (!cls || g_ascii_strcasecmp(inst, cls) != 0)) {
+        GList *all = g_app_info_get_all();
+        for (GList *l = all; l && !name; l = l->next) {
+            if (!G_IS_DESKTOP_APP_INFO(l->data)) continue;
+            GDesktopAppInfo *di = G_DESKTOP_APP_INFO(l->data);
+            const gchar *wm = g_desktop_app_info_get_startup_wm_class(di);
+            if (wm && g_ascii_strcasecmp(wm, inst) == 0)
+                name = g_strdup(g_app_info_get_name(G_APP_INFO(di)));
+        }
+        g_list_free_full(all, g_object_unref);
+        if (!name) {
+            gchar *lc = g_ascii_strdown(inst, -1);
+            gchar *id = g_strdup_printf("%s.desktop", lc);
+            GDesktopAppInfo *di = g_desktop_app_info_new(id);
+            if (di) { name = g_strdup(g_app_info_get_name(G_APP_INFO(di))); g_object_unref(di); }
+            g_free(id); g_free(lc);
+        }
+    }
     /* 1. <class>.desktop / <instance>.desktop (lower-case) */
     const gchar *cands[] = { cls, inst, NULL };
     for (gint i = 0; cands[i] && !name; i++) {
@@ -787,9 +810,9 @@ static const gchar *app_display_name_for_window(WnckWindow *win) {
     if (!name) {
         WnckApplication *app = wnck_window_get_application(win);
         const gchar *an = app ? wnck_application_get_name(app) : NULL;
-        name = (an && an[0] && strlen(an) < 40) ? g_strdup(an) : pretty_from_class(key);
+        name = (an && an[0] && strlen(an) < 40) ? g_strdup(an) : pretty_from_class((cls && cls[0]) ? cls : inst);
     }
-    g_hash_table_insert(g_app_name_cache, g_strdup(key), name);
+    g_hash_table_insert(g_app_name_cache, key, name);   /* the cache owns the key */
     return name;
 }
 
