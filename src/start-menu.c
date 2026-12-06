@@ -2976,13 +2976,9 @@ static void compute_fullscreen_menu_workarea(StartMenuUI *ui, GdkRectangle *out_
         }
     }
 
-    gint top_pad = 0;
+    gint top_pad = 0;   /* the window manager keeps this window below the panel; nothing to compensate */
     if (fs_mac_look(ui->shell) && ui->shell->mode == LAYOUT_MACOS) {
-        if (ui->shell->launchpad_cover_panel) {         /* from the very top; the content keeps clear of the panel strip */
-            top_pad  = MAX(0, top_edge - geom.y);
-            top_edge = geom.y;
-        }
-        /* the bottom strip stays uncovered (Plank is always visible there, whatever its hide mode) */
+        /* the bottom strip stays uncovered: Plank is always visible there and never hides because of this window */
         bottom_edge = geom.y + geom.height - CLAMP(ui->shell->launchpad_bottom_free, 0, 400);
     }
 
@@ -3013,10 +3009,18 @@ static void build_fullscreen_paged_deck(StartMenuUI *ui, GtkWidget *cat_box, con
     StartCatDisplayMode cat_mode = shell->start_style_cat_mode[st];
 
     gboolean mac_rows = fs_mac_look(shell);
+    gint mac_gap      = CLAMP(shell->launchpad_row_gap, 0, 60);
     gint avail_grid_h = MAX(220, fs_rect->height - 190 - reserve_h);
-    gint max_row_h    = (avail_grid_h / fs_rows) - (mac_rows ? CLAMP(shell->launchpad_row_gap, 0, 60) : 12);
-    gint ideal_cell_h = mac_rows ? grid_icon_px + label_pt * 3 + 14      /* icon + two label lines */
-                                 : MAX(76, grid_icon_px + 34 + label_pt * 2);
+    /* natural tile height: the zoomed icon box + two label lines + padding. A shorter cell would not shrink
+       the tile, the rows would just overflow and the window would grow past the area it was given (over Plank). */
+    gint hover_box    = grid_icon_px + MAX(6, (grid_icon_px * 18) / 100);
+    gint mac_cell_h   = hover_box + (gint)(label_pt * 3.4) + 10;
+    if (mac_rows) {
+        gint fit = avail_grid_h / (mac_cell_h + mac_gap);
+        if (fit < fs_rows) fs_rows = MAX(2, fit);                /* fewer rows rather than an overflowing page */
+    }
+    gint max_row_h    = (avail_grid_h / fs_rows) - (mac_rows ? mac_gap : 12);
+    gint ideal_cell_h = mac_rows ? mac_cell_h : MAX(76, grid_icon_px + 34 + label_pt * 2);
     gint cell_h       = CLAMP(MIN(ideal_cell_h, max_row_h), 68, 165);
     gint cell_w       = MAX(88, grid_icon_px + 50);
     gint items_per_page = MAX(fs_cols * fs_rows, 6);
