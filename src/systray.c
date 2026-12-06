@@ -1567,6 +1567,13 @@ static void relayout_tray_containers(SystrayWidget *tray) {
         TrayItem *item = (TrayItem *)l->data;
         if (!item || !GTK_IS_WIDGET(item->button)) continue;
         if (item->is_xembed) continue;
+        /* A built-in item owns its button for good. Without this, a button that was on the panel and then
+           turns "not shown" (Caps Lock off, mic not in use, battery disabled...) lost its last reference in
+           the unref below and was destroyed; showing it again then used a freed widget (icon missing, panel crash). */
+        if (item->is_builtin && !g_object_get_data(G_OBJECT(item->button), "ult-keep-ref")) {
+            g_object_ref(item->button);
+            g_object_set_data(G_OBJECT(item->button), "ult-keep-ref", GINT_TO_POINTER(1));
+        }
         g_object_ref(item->button);
         GtkWidget *parent = gtk_widget_get_parent(item->button);
         if (parent) {
