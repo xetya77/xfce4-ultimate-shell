@@ -1534,6 +1534,7 @@ static void relayout_tray_containers(SystrayWidget *tray) {
             sh ? (gint)sh->mode : -1, sh ? sh->tray_enable_network : -1, sh ? sh->tray_enable_audio : -1,
             sh ? sh->tray_enable_battery : -1, sh ? sh->tray_enable_clipboard : -1,
             tray->bat_present, tray->mic_shown, network_applet_suppressed(tray), g_list_length(tray->all_items));
+        g_string_append_printf(sig, "caps%d%d|", tray->caps_shown, sh ? sh->tray_enable_caps : -1);   /* Caps Lock indicator on / off */
         for (GList *l = tray->all_items; l; l = l->next) {
             TrayItem *it = l->data;
             if (!it) continue;
