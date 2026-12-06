@@ -1092,6 +1092,43 @@ static GdkPixbuf *pixbuf_shrunk_from(GdkPixbuf *src, gint px) {
     return gdk_pixbuf_scale_simple(src, px, px, GDK_INTERP_HYPER);
 }
 
+/* Both states from the SAME theme file. When that file is a scalable SVG, the normal-size icon is
+   rendered straight from the vector at its own size, so it is exactly as sharp as the zoomed one
+   (no bitmap resampling). Otherwise the normal icon is the zoomed bitmap scaled down. */
+static void pixbuf_pair_from_info(GtkIconInfo *info, gint norm_px, GdkPixbuf **norm, GdkPixbuf **hover) {
+    GdkPixbuf *h = gtk_icon_info_load_icon(info, NULL);
+    GdkPixbuf *n = NULL;
+    const gchar *fn = gtk_icon_info_get_filename(info);
+    if (fn && (g_str_has_suffix(fn, ".svg") || g_str_has_suffix(fn, ".svgz")))
+        n = gdk_pixbuf_new_from_file_at_size(fn, norm_px, norm_px, NULL);
+    if (!n) n = pixbuf_shrunk_from(h, norm_px);
+    *norm = n;
+    *hover = h;
+}
+
+static void load_app_pixbuf_pair(GAppInfo *app, gint norm_px, gint hover_px, GdkPixbuf **norm, GdkPixbuf **hover) {
+    GtkIconTheme *theme = gtk_icon_theme_get_default();
+    GIcon *gicon = g_app_info_get_icon(app);
+    *norm = NULL; *hover = NULL;
+    if (gicon) {
+        GtkIconInfo *info = gtk_icon_theme_lookup_by_gicon(theme, gicon, hover_px, GTK_ICON_LOOKUP_FORCE_SIZE);
+        if (info) { pixbuf_pair_from_info(info, norm_px, norm, hover); g_object_unref(info); }
+    }
+    if (!*hover) *hover = load_app_pixbuf_at_size(app, hover_px);
+    if (!*norm)  *norm  = pixbuf_shrunk_from(*hover, norm_px);
+    if (!*norm)  *norm  = load_app_pixbuf_at_size(app, norm_px);
+}
+
+static void load_themed_pixbuf_pair(const gchar *icon_name, gint norm_px, gint hover_px, GdkPixbuf **norm, GdkPixbuf **hover) {
+    GtkIconTheme *theme = gtk_icon_theme_get_default();
+    *norm = NULL; *hover = NULL;
+    GtkIconInfo *info = gtk_icon_theme_lookup_icon(theme, icon_name, hover_px, GTK_ICON_LOOKUP_FORCE_SIZE);
+    if (info) { pixbuf_pair_from_info(info, norm_px, norm, hover); g_object_unref(info); }
+    if (!*hover) *hover = gtk_icon_theme_load_icon(theme, icon_name, hover_px, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
+    if (!*norm)  *norm  = pixbuf_shrunk_from(*hover, norm_px);
+    if (!*norm)  *norm  = gtk_icon_theme_load_icon(theme, icon_name, norm_px, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
+}
+
 static gboolean on_app_tile_hover_enter(GtkWidget *eb, GdkEventCrossing *event, StartMenuUI *ui) {
     GtkWidget *child_box = gtk_bin_get_child(GTK_BIN(eb));
     if (child_box) gtk_style_context_add_class(gtk_widget_get_style_context(child_box), "app-tile-hovered");
@@ -2122,9 +2159,8 @@ static GtkWidget *create_grid_tile_for_app(StartMenuUI *ui, GAppInfo *app, gint 
     const gchar *desc = g_app_info_get_description(app);
 
     gint hover_px = grid_icon_px + MAX(6, (grid_icon_px * 18) / 100);
-    GdkPixbuf *pb_hover = load_app_pixbuf_at_size(app, hover_px);
-    GdkPixbuf *pb_norm  = pixbuf_shrunk_from(pb_hover, grid_icon_px);
-    if (!pb_norm) pb_norm = load_app_pixbuf_at_size(app, grid_icon_px);
+    GdkPixbuf *pb_norm = NULL, *pb_hover = NULL;
+    load_app_pixbuf_pair(app, grid_icon_px, hover_px, &pb_norm, &pb_hover);
 
     GtkWidget *img = pb_norm ? gtk_image_new_from_pixbuf(pb_norm)
                              : gtk_image_new_from_icon_name("application-x-executable", GTK_ICON_SIZE_DIALOG);
@@ -2218,9 +2254,8 @@ static GtkWidget *create_list_row_for_app(StartMenuUI *ui, GAppInfo *app, gint l
         desc = formal_name;
     }
 
-    GdkPixbuf *pb_hover = load_app_pixbuf_at_size(app, hover_px);
-    GdkPixbuf *pb_norm  = pixbuf_shrunk_from(pb_hover, list_icon_px);
-    if (!pb_norm) pb_norm = load_app_pixbuf_at_size(app, list_icon_px);
+    GdkPixbuf *pb_norm = NULL, *pb_hover = NULL;
+    load_app_pixbuf_pair(app, list_icon_px, hover_px, &pb_norm, &pb_hover);
     GtkWidget *img = pb_norm ? gtk_image_new_from_pixbuf(pb_norm)
                              : gtk_image_new_from_icon_name("application-x-executable", GTK_ICON_SIZE_LARGE_TOOLBAR);
     gtk_widget_set_size_request(img, hover_px, hover_px);
@@ -2441,7 +2476,6 @@ static void populate_win7_categories_default_list(StartMenuUI *ui, GtkWidget *ta
                         ? CLAMP(ui->shell->start_style_cat_icon[st], 16, 32) : 22;
     gint hover_px     = cat_icon_px + MAX(6, (cat_icon_px * 20) / 100);
 
-    GtkIconTheme *theme = gtk_icon_theme_get_default();
 
     for (guint i = 0; i < G_N_ELEMENTS(g_category_specs); i++) {
         /* Skip "All" in the folder list since the bottom "All Programs ▸" button opens All */
@@ -2459,9 +2493,8 @@ static void populate_win7_categories_default_list(StartMenuUI *ui, GtkWidget *ta
         /* Always show Favorites folder at the top; prune empty non-Favorite categories */
         if (!has_any && i != 0) continue;
 
-        GdkPixbuf *pb_hover = gtk_icon_theme_load_icon(theme, spec->icon, hover_px, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
-        GdkPixbuf *pb_norm  = pixbuf_shrunk_from(pb_hover, cat_icon_px);
-        if (!pb_norm) pb_norm = gtk_icon_theme_load_icon(theme, spec->icon, cat_icon_px, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
+        GdkPixbuf *pb_norm = NULL, *pb_hover = NULL;
+        load_themed_pixbuf_pair(spec->icon, cat_icon_px, hover_px, &pb_norm, &pb_hover);
         GtkWidget *cimg = pb_norm ? gtk_image_new_from_pixbuf(pb_norm)
                                   : gtk_image_new_from_icon_name(spec->icon, GTK_ICON_SIZE_LARGE_TOOLBAR);
         gtk_widget_set_size_request(cimg, hover_px, hover_px);
@@ -3191,9 +3224,8 @@ static GtkWidget *win10_make_tile(StartMenuUI *ui, GAppInfo *app, gchar size) {
 
     GtkWidget *ov = gtk_overlay_new();
     gint zoom_px = icon_px + MAX(4, icon_px * 20 / 100);
-    GdkPixbuf *pbz = load_app_pixbuf_at_size(app, zoom_px);
-    GdkPixbuf *pb = pixbuf_shrunk_from(pbz, icon_px);
-    if (!pb) pb = load_app_pixbuf_at_size(app, icon_px);
+    GdkPixbuf *pb = NULL, *pbz = NULL;
+    load_app_pixbuf_pair(app, icon_px, zoom_px, &pb, &pbz);
     GtkWidget *img = pb ? gtk_image_new_from_pixbuf(pb) : gtk_image_new_from_icon_name("application-x-executable", GTK_ICON_SIZE_DND);
     gtk_widget_set_size_request(img, zoom_px, zoom_px);       /* room for the zoom: nothing shifts */
     g_object_set_data(G_OBJECT(eb), "icon-img", img);
