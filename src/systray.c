@@ -2484,6 +2484,73 @@ static gboolean on_bat_query_tooltip(GtkWidget *w, gint x, gint y, gboolean kb, 
     return TRUE;
 }
 
+/* ---- battery icon in ten-percent steps (like macOS), drawn from the theme's 32 px art ----
+   The old code only had four buckets (full / good / low / caution), so e.g. 50% showed the "good"
+   icon (drawn at about 70%) and 49% the "low" one (about 30%). Now the level is rounded to the
+   nearest 10 and the matching battery-NNN[-charging] icon is used. */
+static gint pwr_icon_level(gdouble pct) {
+    gint l = ((gint)(pct + 5.0) / 10) * 10;
+    return CLAMP(l, 0, 100);
+}
+
+static const gchar *pwr_level_icon_name(gint lvl, gboolean charging, gboolean symbolic) {
+    static gchar buf[64];
+    g_snprintf(buf, sizeof buf, "battery-%03d%s%s", lvl, charging ? "-charging" : "", symbolic ? "-symbolic" : "");
+    return gtk_icon_theme_has_icon(gtk_icon_theme_get_default(), buf) ? buf : NULL;
+}
+
+/* The 32 px variant of battery-NNN, rendered straight from its SVG at the panel icon size.
+   For a low battery the theme's text colour inside the SVG is swapped for red. NULL when the
+   theme has no such icon (the caller then falls back to the symbolic / old names). */
+static GdkPixbuf *pwr_icon_pixbuf(gint lvl, gboolean charging, gboolean red, gint px) {
+    static gchar *cache_key = NULL;
+    static GdkPixbuf *cache_pb = NULL;
+    gchar *key = g_strdup_printf("%d|%d|%d|%d", lvl, charging, red, px);
+    if (cache_key && cache_pb && g_str_equal(cache_key, key)) { g_free(key); return g_object_ref(cache_pb); }
+
+    GdkPixbuf *pb = NULL;
+    const gchar *name = pwr_level_icon_name(lvl, charging, FALSE);
+    if (name) {
+        GtkIconInfo *info = gtk_icon_theme_lookup_icon(gtk_icon_theme_get_default(), name, 32, 0);
+        const gchar *fn = info ? gtk_icon_info_get_filename(info) : NULL;
+        if (fn && g_str_has_suffix(fn, ".svg")) {
+            gchar *data = NULL;
+            if (g_file_get_contents(fn, &data, NULL, NULL)) {
+                gchar *txt = data;
+                if (red) {
+                    GRegex *re = g_regex_new("(ColorScheme-Text\\s*\\{\\s*color:\\s*)#[0-9a-fA-F]{3,8}", 0, 0, NULL);
+                    if (re) {
+                        gchar *r = g_regex_replace(re, data, -1, 0, "\\1#ff3b30", 0, NULL);
+                        if (r) txt = r;
+                        g_regex_unref(re);
+                    }
+                }
+                GdkPixbufLoader *ld = gdk_pixbuf_loader_new_with_type("svg", NULL);
+                if (ld) {
+                    gdk_pixbuf_loader_set_size(ld, px, px);
+                    if (gdk_pixbuf_loader_write(ld, (const guchar *)txt, strlen(txt), NULL) &&
+                        gdk_pixbuf_loader_close(ld, NULL)) {
+                        pb = gdk_pixbuf_loader_get_pixbuf(ld);
+                        if (pb) g_object_ref(pb);
+                    }
+                    g_object_unref(ld);
+                }
+                if (txt != data) g_free(txt);
+                g_free(data);
+            }
+        }
+        if (!pb && fn) pb = gdk_pixbuf_new_from_file_at_size(fn, px, px, NULL);
+        if (info) g_object_unref(info);
+    }
+    if (pb) {
+        g_free(cache_key); g_clear_object(&cache_pb);
+        cache_key = key; cache_pb = g_object_ref(pb);
+    } else {
+        g_free(key);
+    }
+    return pb;
+}
+
 static gboolean pwr_battery_always_show(SystrayWidget *tray) {
     return (tray->shell && tray->shell->channel)
         ? xfconf_channel_get_bool(tray->shell->channel, "/plugins/ultimateshell/tray_battery_always_show", FALSE)
@@ -2552,9 +2619,24 @@ static void power_render(SystrayWidget *tray) {
     gboolean was_low = gtk_style_context_has_class(bsc, "ult-bat-low");
     if (low) gtk_style_context_add_class(bsc, "ult-bat-low"); else gtk_style_context_remove_class(bsc, "ult-bat-low");
 
-    gtk_image_set_from_icon_name(GTK_IMAGE(tray->bat_item->image), icon, GTK_ICON_SIZE_MENU);
-    gtk_image_set_pixel_size(GTK_IMAGE(tray->bat_item->image), icon_px);
-    if (low != was_low) g_object_notify(G_OBJECT(tray->bat_item->image), "icon-name");   /* refresh the Quick Settings copy */
+    GdkPixbuf *bpix = NULL;
+    if (g_pwr.has_battery) {
+        gboolean chg = g_pwr.state == PWR_STATE_CHARGING || g_pwr.state == PWR_STATE_FULL;
+        gint lvl = g_pwr.state == PWR_STATE_FULL ? 100 : pwr_icon_level(g_pwr.percent);
+        bpix = pwr_icon_pixbuf(lvl, chg, low, icon_px);
+        if (!bpix) {                                           /* no 32 px art: symbolic ten-percent step, else old names */
+            const gchar *sym = pwr_level_icon_name(lvl, chg, TRUE);
+            if (sym) icon = sym;
+        }
+    }
+    if (bpix) {
+        gtk_image_set_from_pixbuf(GTK_IMAGE(tray->bat_item->image), bpix);
+        g_object_unref(bpix);
+    } else {
+        gtk_image_set_from_icon_name(GTK_IMAGE(tray->bat_item->image), icon, GTK_ICON_SIZE_MENU);
+        gtk_image_set_pixel_size(GTK_IMAGE(tray->bat_item->image), icon_px);
+        if (low != was_low) g_object_notify(G_OBJECT(tray->bat_item->image), "icon-name");   /* refresh the Quick Settings copy */
+    }
 
     gchar *tip = line2 ? g_strdup_printf("Battery: %s\n%s", line1, line2) : g_strdup_printf("Battery: %s", line1);
     g_free(g_bat_tip_base);
@@ -5174,6 +5256,11 @@ static void qs_sync(QuickSettings *q) {
         g_free(tx);
         const gchar *bi = g_pwr.state == PWR_STATE_CHARGING || g_pwr.state == PWR_STATE_FULL ? "battery-full-charging-symbolic"
                         : g_pwr.percent < 15 ? "battery-caution-symbolic" : g_pwr.percent < 50 ? "battery-low-symbolic" : "battery-good-symbolic";
+        {   /* same ten-percent step as the panel icon */
+            gboolean qchg = g_pwr.state == PWR_STATE_CHARGING || g_pwr.state == PWR_STATE_FULL;
+            const gchar *lv = pwr_level_icon_name(g_pwr.state == PWR_STATE_FULL ? 100 : pwr_icon_level(g_pwr.percent), qchg, TRUE);
+            if (lv) bi = lv;
+        }
         gtk_image_set_from_icon_name(GTK_IMAGE(q->bat_icon), bi, GTK_ICON_SIZE_MENU);
         gint64 secs = g_pwr.state == PWR_STATE_CHARGING ? g_pwr.secs_to_full : g_pwr.state == PWR_STATE_DISCHARGING ? g_pwr.secs_to_empty : 0;
         gchar *tip = secs > 60 ? g_strdup_printf(g_pwr.state == PWR_STATE_CHARGING ? "%d:%02d until full" : "%d:%02d left",
