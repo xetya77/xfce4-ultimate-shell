@@ -215,6 +215,7 @@ typedef struct {
     gboolean               tray_enable_audio;
     gboolean               tray_enable_battery;
     gboolean               tray_enable_clipboard;
+    gboolean               tray_enable_caps;    /* built-in Caps Lock indicator (tray icon while Caps Lock is on) */
     gboolean              tray_enable_removable;
     gboolean              tray_enable_bluetooth;
     gint                   tray_icon_size;

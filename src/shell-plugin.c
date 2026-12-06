@@ -473,6 +473,7 @@ static void save_settings_to_xfconf(UltimateShell *shell) {
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/tray_enable_audio", shell->tray_enable_audio);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/tray_enable_battery", shell->tray_enable_battery);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/tray_enable_clipboard", shell->tray_enable_clipboard);
+    xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/tray_enable_caps", shell->tray_enable_caps);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/tray_enable_removable", shell->tray_enable_removable);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/tray_enable_bluetooth", shell->tray_enable_bluetooth);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/tray_icon_size", shell->tray_icon_size);
@@ -706,6 +707,7 @@ static void load_settings_from_xfconf(UltimateShell *shell) {
     shell->tray_enable_audio = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/tray_enable_audio", TRUE) : TRUE;
     shell->tray_enable_battery = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/tray_enable_battery", TRUE) : TRUE;
     shell->tray_enable_clipboard = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/tray_enable_clipboard", TRUE) : TRUE;
+    shell->tray_enable_caps = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/tray_enable_caps", TRUE) : TRUE;
     shell->tray_enable_removable = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/tray_enable_removable", TRUE) : TRUE;
     shell->tray_enable_bluetooth = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/tray_enable_bluetooth", TRUE) : TRUE;
     shell->tray_icon_size = shell->channel ? xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/tray_icon_size", 18) : 18;
@@ -2745,6 +2747,18 @@ static void on_tray_rem_toggled(GtkToggleButton *btn, UltimateShell *shell) {
     shell->tray_enable_removable = gtk_toggle_button_get_active(btn);
     systray_apply_settings(shell);
     save_settings_to_xfconf(shell);
+}
+
+static void on_tray_caps_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    shell->tray_enable_caps = gtk_toggle_button_get_active(btn);
+    systray_apply_settings(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_tray_bat_red_spin(GtkSpinButton *spin, UltimateShell *shell) {
+    if (shell->channel)
+        xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/tray_battery_red_pct", gtk_spin_button_get_value_as_int(spin));
+    systray_apply_settings(shell);
 }
 
 static void on_tray_clip_toggled(GtkToggleButton *btn, UltimateShell *shell) {
@@ -5613,6 +5627,15 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
     g_signal_connect(t_bat_always, "toggled", G_CALLBACK(on_tray_bat_always_toggled), shell);
     gtk_widget_set_margin_start(t_bat_always, 24);
     gtk_box_pack_start(GTK_BOX(vbox_tray), t_bat_always, FALSE, FALSE, 0);
+
+    add_spin_setting_row(vbox_tray, "Battery Icon Turns Red at or below (%, 0 = never):", 0, 60, 1,
+                         shell->channel ? xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/tray_battery_red_pct", 20) : 20,
+                         G_CALLBACK(on_tray_bat_red_spin), shell);
+
+    GtkWidget *t_caps = gtk_check_button_new_with_label("Enable Built-in Caps Lock Indicator (shown while Caps Lock is on)");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(t_caps), shell->tray_enable_caps);
+    g_signal_connect(t_caps, "toggled", G_CALLBACK(on_tray_caps_toggled), shell);
+    gtk_box_pack_start(GTK_BOX(vbox_tray), t_caps, FALSE, FALSE, 0);
 
     GtkWidget *t_clip = gtk_check_button_new_with_label("Enable Built-in Clipboard History Indicator");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(t_clip), shell->tray_enable_clipboard);

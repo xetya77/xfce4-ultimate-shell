@@ -126,6 +126,8 @@ struct _SystrayWidget {
     TrayItem        *mic_item;        /* "microphone in use" indicator, its own tray icon */
     gchar           *pa_rec_apps;     /* names of apps using the mic */
     gboolean         mic_shown;
+    TrayItem        *caps_item;       /* Caps Lock indicator: its own tray icon, only while Caps Lock is on */
+    gboolean         caps_shown;
     GtkWidget       *clip_popup;
     GtkWidget       *clip_list_box;
     GList           *clip_history;
@@ -271,6 +273,8 @@ static void qs_on_tray_click(SystrayWidget *t, GtkToggleButton *btn);
 static gboolean qs_enabled(SystrayWidget *t);
 static gboolean qs_is_member(SystrayWidget *t, TrayItem *it);
 static void qs_group_sync(SystrayWidget *t);
+static void power_render(SystrayWidget *tray);
+static void caps_refresh(SystrayWidget *tray);
 static GdkWindow *xembed_shield_of(GtkWidget *wrap);
 static gboolean xembed_restore_shield(gpointer data);
 static gboolean on_xembed_plug_removed(GtkSocket *socket, gpointer user_data);
@@ -1581,6 +1585,7 @@ static void relayout_tray_containers(SystrayWidget *tray) {
             (g_strcmp0(item->id, "builtin:battery") == 0 && !tray->bat_present) ||
             (g_strcmp0(item->id, "builtin:clipboard") == 0 && tray->shell && !tray->shell->tray_enable_clipboard) ||
             (g_strcmp0(item->id, "builtin:mic") == 0 && (!tray->mic_shown || (tray->shell && !tray->shell->tray_enable_audio))) ||
+            (g_strcmp0(item->id, "builtin:caps") == 0 && (!tray->caps_shown || (tray->shell && !tray->shell->tray_enable_caps))) ||
             (item->is_network_applet && network_applet_suppressed(tray)) ||
             qs_is_member(tray, item);                  /* lives in the Quick Settings group button */
 
@@ -1663,6 +1668,7 @@ static void relayout_tray_containers(SystrayWidget *tray) {
             if (g_strcmp0(it->id, "builtin:battery") == 0 && !tray->bat_present) continue;
             if (g_strcmp0(it->id, "builtin:clipboard") == 0 && tray->shell && !tray->shell->tray_enable_clipboard) continue;
             if (g_strcmp0(it->id, "builtin:mic") == 0 && !tray->mic_shown) continue;
+            if (g_strcmp0(it->id, "builtin:caps") == 0 && !tray->caps_shown) continue;
             if (it->is_network_applet && network_applet_suppressed(tray)) continue;
             hidden_count++;
         }
@@ -1714,6 +1720,8 @@ void systray_apply_settings(UltimateShell *shell) {
         }
     }
     refresh_removable_ui(g_systray);
+    power_render(g_systray);      /* battery colour threshold */
+    caps_refresh(g_systray);      /* Caps Lock indicator on / off */
     relayout_tray_containers(g_systray);
     rebuild_settings_list_ui(g_systray);
 }
@@ -2403,6 +2411,71 @@ static gchar *pwr_format_time(gint64 secs) {
     return g_strdup_printf("%" G_GINT64_FORMAT " h %02" G_GINT64_FORMAT " min", mins / 60, mins % 60);
 }
 
+/* ---- time on battery since the charger was unplugged ---- */
+static gint64   g_pwr_unplug_epoch  = 0;      /* 0 = on AC / unknown */
+static gint     g_pwr_unplug_pct    = 0;
+static gboolean g_pwr_unplug_loaded = FALSE;
+static gchar   *g_bat_tip_base      = NULL;
+
+static void pwr_unplug_save(SystrayWidget *tray) {
+    if (!tray->shell || !tray->shell->channel) return;
+    gchar *e = g_strdup_printf("%" G_GINT64_FORMAT, g_pwr_unplug_epoch);
+    xfconf_channel_set_string(tray->shell->channel, "/plugins/ultimateshell/battery_unplug_epoch", e);
+    xfconf_channel_set_int(tray->shell->channel, "/plugins/ultimateshell/battery_unplug_pct", g_pwr_unplug_pct);
+    g_free(e);
+}
+
+/* Remembers when the battery started discharging (kept across panel restarts, dropped if it
+   predates this boot: the charger may have been plugged in while the computer was off). */
+static void pwr_track_unplug(SystrayWidget *tray) {
+    if (!g_pwr.has_battery) return;
+    gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+    if (!g_pwr_unplug_loaded && tray->shell && tray->shell->channel) {
+        g_pwr_unplug_loaded = TRUE;
+        gchar *s = xfconf_channel_get_string(tray->shell->channel, "/plugins/ultimateshell/battery_unplug_epoch", "0");
+        g_pwr_unplug_epoch = s ? g_ascii_strtoll(s, NULL, 10) : 0;
+        g_free(s);
+        g_pwr_unplug_pct = xfconf_channel_get_int(tray->shell->channel, "/plugins/ultimateshell/battery_unplug_pct", 0);
+        gchar *up = NULL; gdouble uptime = 0;
+        if (g_file_get_contents("/proc/uptime", &up, NULL, NULL) && up) uptime = g_ascii_strtod(up, NULL);
+        g_free(up);
+        if (g_pwr_unplug_epoch > now || (uptime > 0 && g_pwr_unplug_epoch < now - (gint64)uptime))
+            g_pwr_unplug_epoch = 0;
+    }
+    if (g_pwr.state == PWR_STATE_DISCHARGING) {
+        if (g_pwr_unplug_epoch == 0) {
+            g_pwr_unplug_epoch = now;
+            g_pwr_unplug_pct = (gint)(g_pwr.percent + 0.5);
+            pwr_unplug_save(tray);
+        }
+    } else if (g_pwr.state == PWR_STATE_CHARGING || g_pwr.state == PWR_STATE_FULL ||
+               g_pwr.state == PWR_STATE_NOT_CHARGING) {
+        if (g_pwr_unplug_epoch != 0) { g_pwr_unplug_epoch = 0; pwr_unplug_save(tray); }
+    }
+}
+
+static gchar *pwr_since_unplug_text(void) {
+    if (!g_pwr.has_battery || g_pwr.state != PWR_STATE_DISCHARGING || g_pwr_unplug_epoch == 0) return NULL;
+    gint64 secs = g_get_real_time() / G_USEC_PER_SEC - g_pwr_unplug_epoch;
+    gchar *t = pwr_format_time(secs > 0 ? secs : 1);
+    if (!t) return NULL;
+    gchar *r = g_pwr_unplug_pct > 0
+        ? g_strdup_printf("On battery for %s (unplugged at %d%%)", t, g_pwr_unplug_pct)
+        : g_strdup_printf("On battery for %s", t);
+    g_free(t);
+    return r;
+}
+
+/* the tooltip is built when it is shown, so the elapsed time is always current */
+static gboolean on_bat_query_tooltip(GtkWidget *w, gint x, gint y, gboolean kb, GtkTooltip *tip, gpointer data) {
+    if (!g_bat_tip_base) return FALSE;
+    gchar *since = pwr_since_unplug_text();
+    gchar *full = since ? g_strdup_printf("%s\n%s", g_bat_tip_base, since) : g_strdup(g_bat_tip_base);
+    gtk_tooltip_set_text(tip, full);
+    g_free(full); g_free(since);
+    return TRUE;
+}
+
 static gboolean pwr_battery_always_show(SystrayWidget *tray) {
     return (tray->shell && tray->shell->channel)
         ? xfconf_channel_get_bool(tray->shell->channel, "/plugins/ultimateshell/tray_battery_always_show", FALSE)
@@ -2418,6 +2491,8 @@ static void power_render(SystrayWidget *tray) {
         tray->bat_present = present;
         relayout_tray_containers(tray);
     }
+
+    pwr_track_unplug(tray);
 
     gint pct = (gint)(g_pwr.percent + 0.5);
     const gchar *icon;
@@ -2461,12 +2536,22 @@ static void power_render(SystrayWidget *tray) {
     }
 
     gint icon_px = tray->shell ? CLAMP(tray->shell->tray_icon_size, 14, 28) : 16;
+    /* red icon on a low battery: Settings ▸ System Tray ▸ "Battery Icon Turns Red at or below" */
+    gint red_pct = (tray->shell && tray->shell->channel)
+        ? CLAMP(xfconf_channel_get_int(tray->shell->channel, "/plugins/ultimateshell/tray_battery_red_pct", 20), 0, 100) : 20;
+    gboolean low = g_pwr.has_battery && g_pwr.state == PWR_STATE_DISCHARGING && red_pct > 0 && pct <= red_pct;
+    GtkStyleContext *bsc = gtk_widget_get_style_context(tray->bat_item->image);
+    gboolean was_low = gtk_style_context_has_class(bsc, "ult-bat-low");
+    if (low) gtk_style_context_add_class(bsc, "ult-bat-low"); else gtk_style_context_remove_class(bsc, "ult-bat-low");
+
     gtk_image_set_from_icon_name(GTK_IMAGE(tray->bat_item->image), icon, GTK_ICON_SIZE_MENU);
     gtk_image_set_pixel_size(GTK_IMAGE(tray->bat_item->image), icon_px);
+    if (low != was_low) g_object_notify(G_OBJECT(tray->bat_item->image), "icon-name");   /* refresh the Quick Settings copy */
 
     gchar *tip = line2 ? g_strdup_printf("Battery: %s\n%s", line1, line2) : g_strdup_printf("Battery: %s", line1);
-    gtk_widget_set_tooltip_text(tray->bat_item->button, tip);
-    g_free(tip);
+    g_free(g_bat_tip_base);
+    g_bat_tip_base = tip;                       /* shown (plus the time on battery) by on_bat_query_tooltip */
+    gtk_widget_set_tooltip_text(tray->bat_item->button, g_bat_tip_base);
 
     if (GTK_IS_LABEL(tray->bat_status_lbl)) {
         gchar *mk = g_markup_printf_escaped("<span size='x-large' weight='bold'>%s</span>", line1);
@@ -2475,6 +2560,12 @@ static void power_render(SystrayWidget *tray) {
     }
     if (GTK_IS_LABEL(tray->bat_detail_lbl)) {
         GString *det = g_string_new(line2 ? line2 : "");
+        gchar *since = pwr_since_unplug_text();
+        if (since) {
+            if (det->len) g_string_append(det, "\n");
+            g_string_append(det, since);
+            g_free(since);
+        }
         if (g_pwr.health > 0.0) {
             if (det->len) g_string_append(det, "\n");
             g_string_append_printf(det, "Battery health: %d%%", (gint)(g_pwr.health + 0.5));
@@ -2491,6 +2582,21 @@ static void power_render(SystrayWidget *tray) {
 
 /* One-time setup: UPower (live) or sysfs fallback */
 static void power_setup(SystrayWidget *tray) {
+    {   /* colour of the low-battery icon (also used by the Quick Settings copy) */
+        static gboolean css_done = FALSE;
+        if (!css_done) {
+            css_done = TRUE;
+            GtkCssProvider *bp = gtk_css_provider_new();
+            gtk_css_provider_load_from_data(bp, "image.ult-bat-low, .ultimate-module-btn image.ult-bat-low { color: #ff3b30; }", -1, NULL);
+            gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(bp),
+                                                      GTK_STYLE_PROVIDER_PRIORITY_USER + 120);
+            g_object_unref(bp);
+        }
+        if (tray->bat_item && GTK_IS_WIDGET(tray->bat_item->button)) {
+            gtk_widget_set_has_tooltip(tray->bat_item->button, TRUE);
+            g_signal_connect(tray->bat_item->button, "query-tooltip", G_CALLBACK(on_bat_query_tooltip), NULL);
+        }
+    }
     if (!tray->sys_bus) tray->sys_bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, NULL);
     if (!tray->sys_bus) {
         power_read_sysfs(&g_pwr);
@@ -5440,7 +5546,8 @@ void systray_quick_settings_changed(UltimateShell *shell) {
 static gboolean qs_is_member(SystrayWidget *t, TrayItem *it) {
     if (!qs_enabled(t) || !it || !it->id) return FALSE;
     if (!g_strcmp0(it->id, "builtin:audio") || !g_strcmp0(it->id, "builtin:network") ||
-        !g_strcmp0(it->id, "builtin:battery") || !g_strcmp0(it->id, "builtin:mic")) return TRUE;
+        !g_strcmp0(it->id, "builtin:battery") || !g_strcmp0(it->id, "builtin:mic") ||
+        !g_strcmp0(it->id, "builtin:caps")) return TRUE;
     return !g_strcmp0(it->id, "builtin:bluetooth");
 }
 
@@ -5462,6 +5569,10 @@ static void qs_mirror_copy(GtkImage *src, GParamSpec *ps, GtkImage *dst) {
         default: break;
     }
     if (px > 0) gtk_image_set_pixel_size(dst, px);
+    if (gtk_style_context_has_class(gtk_widget_get_style_context(GTK_WIDGET(src)), "ult-bat-low"))
+        gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(dst)), "ult-bat-low");
+    else
+        gtk_style_context_remove_class(gtk_widget_get_style_context(GTK_WIDGET(dst)), "ult-bat-low");
 }
 static GtkWidget *qs_mirror_icon(TrayItem *it) {
     GtkWidget *img = gtk_image_new();
@@ -5494,6 +5605,7 @@ static void qs_group_sync(SystrayWidget *t) {
         if (!it) continue;
         gboolean show = TRUE;
         if (it == t->mic_item) show = t->mic_shown;                  /* joins only while the mic is used */
+        else if (it == t->caps_item) show = t->caps_shown;           /* joins only while Caps Lock is on */
         else if (it == t->bat_item) show = t->bat_present && (!t->shell || t->shell->tray_enable_battery);
         else if (it == t->bt_item) show = t->bt_adapter_path != NULL;
         else if (it == t->net_item) show = !t->shell || t->shell->tray_enable_network;
@@ -5511,7 +5623,7 @@ static void qs_group_create(SystrayWidget *t) {
     gtk_style_context_add_class(gtk_widget_get_style_context(t->qs_btn), "ultimate-module-btn");
     gtk_widget_set_tooltip_text(t->qs_btn, "Quick Settings");
     t->qs_icons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    TrayItem *order[] = { t->mic_item, t->bt_item, t->net_item, t->vol_item, t->bat_item };   /* like Windows */
+    TrayItem *order[] = { t->caps_item, t->mic_item, t->bt_item, t->net_item, t->vol_item, t->bat_item };   /* like Windows */
     for (guint i = 0; i < G_N_ELEMENTS(order); i++)
         if (order[i]) gtk_box_pack_start(GTK_BOX(t->qs_icons), qs_mirror_icon(order[i]), FALSE, FALSE, 0);
     gtk_container_add(GTK_CONTAINER(t->qs_btn), t->qs_icons);
@@ -8496,6 +8608,41 @@ static gboolean ibus_mode_check_delayed(gpointer data) {
 }
 
 /* Mic indicator click: open the sound popup (anchored to the speaker icon) */
+/* =========================================================================
+ * Caps Lock indicator: a tray icon that is shown only while Caps Lock is on
+ * (Settings ▸ System Tray ▸ "Enable Built-in Caps Lock Indicator")
+ * ========================================================================= */
+static void caps_refresh(SystrayWidget *tray) {
+    if (!tray || !tray->caps_item || !GTK_IS_WIDGET(tray->caps_item->button)) return;
+    GdkDisplay *dpy = gdk_display_get_default();
+    GdkKeymap *km = dpy ? gdk_keymap_get_for_display(dpy) : NULL;
+    gboolean on = km && gdk_keymap_get_caps_lock_state(km);
+    gboolean show = on && (!tray->shell || tray->shell->tray_enable_caps);
+
+    GtkIconTheme *th = gtk_icon_theme_get_default();
+    const gchar *icon = gtk_icon_theme_has_icon(th, "input-caps-on") ? "input-caps-on"
+                      : gtk_icon_theme_has_icon(th, "input-caps-on-symbolic") ? "input-caps-on-symbolic"
+                      : "dialog-warning-symbolic";
+    gint icon_px = tray->shell ? CLAMP(tray->shell->tray_icon_size, 14, 28) : 16;
+    gtk_image_set_from_icon_name(GTK_IMAGE(tray->caps_item->image), icon, GTK_ICON_SIZE_MENU);
+    gtk_image_set_pixel_size(GTK_IMAGE(tray->caps_item->image), icon_px);
+    gtk_widget_set_tooltip_text(tray->caps_item->button, "Caps Lock is on");
+
+    if (show != tray->caps_shown) {
+        tray->caps_shown = show;
+        relayout_tray_containers(tray);
+    }
+}
+
+static gboolean caps_initial_idle(gpointer data) {
+    if (g_systray == data) caps_refresh((SystrayWidget *)data);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_caps_keymap_changed(GdkKeymap *km, SystrayWidget *tray) {
+    caps_refresh(tray);
+}
+
 static void on_mic_item_clicked(GtkButton *b, SystrayWidget *tray) {
     if (tray->vol_item && GTK_IS_TOGGLE_BUTTON(tray->vol_item->button) && gtk_widget_get_visible(tray->vol_item->button)) {
         GtkToggleButton *vb = GTK_TOGGLE_BUTTON(tray->vol_item->button);
@@ -8635,6 +8782,28 @@ GtkWidget *systray_widget_new(UltimateShell *shell) {
             g_object_unref(rp);
         }
     }
+    /* Caps Lock indicator (only visible while Caps Lock is on) */
+    tray->caps_item = g_new0(TrayItem, 1);
+    tray->caps_item->tray = tray;
+    tray->caps_item->id = g_strdup("builtin:caps");
+    tray->caps_item->display_name = g_strdup("⇪ Caps Lock Indicator");
+    tray->caps_item->is_builtin = TRUE;
+    tray->caps_item->is_hidden = load_hidden_state_for_id(tray, "builtin:caps", FALSE);
+    tray->caps_item->button = gtk_button_new();
+    gtk_button_set_relief(GTK_BUTTON(tray->caps_item->button), GTK_RELIEF_NONE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tray->caps_item->button), "ultimate-module-btn");
+    tray->caps_item->image = gtk_image_new_from_icon_name("input-caps-on", GTK_ICON_SIZE_MENU);
+    gtk_widget_set_halign(tray->caps_item->image, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(tray->caps_item->image, GTK_ALIGN_CENTER);
+    gtk_container_add(GTK_CONTAINER(tray->caps_item->button), tray->caps_item->image);
+    setup_tray_item_dnd(tray->caps_item);
+    g_signal_connect(tray->caps_item->button, "button-press-event", G_CALLBACK(on_builtin_btn_press), tray->caps_item);
+    {
+        GdkDisplay *cdpy = gdk_display_get_default();
+        GdkKeymap *ckm = cdpy ? gdk_keymap_get_for_display(cdpy) : NULL;
+        if (ckm) g_signal_connect(ckm, "state-changed", G_CALLBACK(on_caps_keymap_changed), tray);
+    }
+    g_idle_add_full(G_PRIORITY_LOW, caps_initial_idle, tray, NULL);   /* Caps Lock may already be on at start-up */
     setup_tray_item_dnd(tray->vol_item);
 
     tray->vol_menu = gtk_menu_new();
@@ -8957,6 +9126,7 @@ GtkWidget *systray_widget_new(UltimateShell *shell) {
     tray->all_items = g_list_append(tray->all_items, tray->net_item);
     tray->all_items = g_list_append(tray->all_items, tray->vol_item);
     tray->all_items = g_list_append(tray->all_items, tray->mic_item);
+    tray->all_items = g_list_append(tray->all_items, tray->caps_item);
     tray->all_items = g_list_append(tray->all_items, tray->bat_item);
     tray->all_items = g_list_sort(tray->all_items, compare_tray_items_by_saved_order);
 
