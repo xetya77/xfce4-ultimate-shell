@@ -217,6 +217,11 @@ typedef struct {
     gboolean               tray_enable_clipboard;
     gboolean               launchpad_mac;          /* Launchpad: macOS look (no categories / arrows / bottom bar) */
     gint                   launchpad_bottom_gap;   /* Launchpad: px kept free under the page dots (for Plank) */
+    gboolean               launchpad_cover_panel;  /* Launchpad: starts at the top of the screen, over the panel */
+    gint                   launchpad_bottom_free;  /* Launchpad: px at the bottom left uncovered (Plank stays visible) */
+    gint                   launchpad_search_w;     /* Launchpad macOS look: search bar width */
+    gint                   launchpad_row_gap;      /* Launchpad macOS look: gap between rows / columns */
+    gint                   launchpad_col_gap;
     gint                   launchpad_bg_opacity;   /* Launchpad: background opacity, 0 - 100 % */
     gboolean               tray_enable_caps;    /* built-in Caps Lock indicator (tray icon while Caps Lock is on) */
     gboolean              tray_enable_removable;

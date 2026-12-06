@@ -420,6 +420,11 @@ static void save_settings_to_xfconf(UltimateShell *shell) {
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/launchpad_mac", shell->launchpad_mac);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_bottom_gap", shell->launchpad_bottom_gap);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_bg_opacity", shell->launchpad_bg_opacity);
+    xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/launchpad_cover_panel", shell->launchpad_cover_panel);
+    xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_bottom_free", shell->launchpad_bottom_free);
+    xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_search_w", shell->launchpad_search_w);
+    xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_row_gap", shell->launchpad_row_gap);
+    xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_col_gap", shell->launchpad_col_gap);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/win7_show_pictures", shell->win7_show_pictures);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/win7_show_music", shell->win7_show_music);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/win7_show_videos", shell->win7_show_videos);
@@ -640,6 +645,11 @@ static void load_settings_from_xfconf(UltimateShell *shell) {
     shell->launchpad_mac = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/launchpad_mac", TRUE) : TRUE;
     shell->launchpad_bottom_gap = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_bottom_gap", 90), 0, 300) : 90;
     shell->launchpad_bg_opacity = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_bg_opacity", 35), 0, 100) : 35;
+    shell->launchpad_cover_panel = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/launchpad_cover_panel", TRUE) : TRUE;
+    shell->launchpad_bottom_free = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_bottom_free", 80), 0, 400) : 80;
+    shell->launchpad_search_w = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_search_w", 300), 160, 700) : 300;
+    shell->launchpad_row_gap = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_row_gap", 6), 0, 60) : 6;
+    shell->launchpad_col_gap = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_col_gap", 8), 0, 60) : 8;
     shell->start_favorites = shell->channel ? xfconf_channel_get_string(shell->channel, "/plugins/ultimateshell/start_favorites", "xfce4-terminal.desktop;thunar.desktop;firefox.desktop;xfce4-settings-manager.desktop") : g_strdup("xfce4-terminal.desktop;thunar.desktop;firefox.desktop;xfce4-settings-manager.desktop");
     shell->win7_show_pictures = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/win7_show_pictures", TRUE) : TRUE;
     shell->win7_show_music = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/win7_show_music", TRUE) : TRUE;
@@ -2042,6 +2052,36 @@ static void on_launchpad_mac_toggled(GtkToggleButton *btn, UltimateShell *shell)
 
 static void on_launchpad_gap_spin(GtkSpinButton *spin, UltimateShell *shell) {
     shell->launchpad_bottom_gap = gtk_spin_button_get_value_as_int(spin);
+    start_menu_rebuild_style(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_launchpad_cover_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    shell->launchpad_cover_panel = gtk_toggle_button_get_active(btn);
+    start_menu_rebuild_style(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_launchpad_free_spin(GtkSpinButton *spin, UltimateShell *shell) {
+    shell->launchpad_bottom_free = gtk_spin_button_get_value_as_int(spin);
+    start_menu_rebuild_style(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_launchpad_searchw_spin(GtkSpinButton *spin, UltimateShell *shell) {
+    shell->launchpad_search_w = gtk_spin_button_get_value_as_int(spin);
+    start_menu_rebuild_style(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_launchpad_rowgap_spin(GtkSpinButton *spin, UltimateShell *shell) {
+    shell->launchpad_row_gap = gtk_spin_button_get_value_as_int(spin);
+    start_menu_rebuild_style(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_launchpad_colgap_spin(GtkSpinButton *spin, UltimateShell *shell) {
+    shell->launchpad_col_gap = gtk_spin_button_get_value_as_int(spin);
     start_menu_rebuild_style(shell);
     save_settings_to_xfconf(shell);
 }
@@ -5340,6 +5380,18 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
                              shell->launchpad_bottom_gap, G_CALLBACK(on_launchpad_gap_spin), shell);
         add_spin_setting_row(vbox_sm, "Launchpad: Background Opacity (0 – 100 %):", 0, 100, 5,
                              shell->launchpad_bg_opacity, G_CALLBACK(on_launchpad_bg_spin), shell);
+        GtkWidget *chk_cov = gtk_check_button_new_with_label("Launchpad: start at the top of the screen (covers the top panel, if the window manager allows)");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_cov), shell->launchpad_cover_panel);
+        g_signal_connect(chk_cov, "toggled", G_CALLBACK(on_launchpad_cover_toggled), shell);
+        gtk_box_pack_start(GTK_BOX(vbox_sm), chk_cov, FALSE, FALSE, 0);
+        add_spin_setting_row(vbox_sm, "Launchpad: Bottom Strip Left Uncovered, for Plank (0 – 400 px):", 0, 400, 5,
+                             shell->launchpad_bottom_free, G_CALLBACK(on_launchpad_free_spin), shell);
+        add_spin_setting_row(vbox_sm, "Launchpad: Search Bar Width (160 – 700 px):", 160, 700, 10,
+                             shell->launchpad_search_w, G_CALLBACK(on_launchpad_searchw_spin), shell);
+        add_spin_setting_row(vbox_sm, "Launchpad: Gap between Rows (0 – 60 px):", 0, 60, 1,
+                             shell->launchpad_row_gap, G_CALLBACK(on_launchpad_rowgap_spin), shell);
+        add_spin_setting_row(vbox_sm, "Launchpad: Gap between Columns (0 – 60 px):", 0, 60, 1,
+                             shell->launchpad_col_gap, G_CALLBACK(on_launchpad_colgap_spin), shell);
     }
 
     sm_ui->row_label_pt = create_tracked_spin_row(

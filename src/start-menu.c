@@ -2976,6 +2976,16 @@ static void compute_fullscreen_menu_workarea(StartMenuUI *ui, GdkRectangle *out_
         }
     }
 
+    gint top_pad = 0;
+    if (fs_mac_look(ui->shell) && ui->shell->mode == LAYOUT_MACOS) {
+        if (ui->shell->launchpad_cover_panel) {         /* from the very top; the content keeps clear of the panel strip */
+            top_pad  = MAX(0, top_edge - geom.y);
+            top_edge = geom.y;
+        }
+        /* the bottom strip stays uncovered (Plank is always visible there, whatever its hide mode) */
+        bottom_edge = geom.y + geom.height - CLAMP(ui->shell->launchpad_bottom_free, 0, 400);
+    }
+
     out_rect->x      = left_edge;
     out_rect->y      = top_edge;
     out_rect->width  = MAX(400, right_edge - left_edge);
@@ -2984,6 +2994,7 @@ static void compute_fullscreen_menu_workarea(StartMenuUI *ui, GdkRectangle *out_
     if (GTK_IS_WIDGET(ui->popup_win)) {
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-x", GINT_TO_POINTER(out_rect->x));
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-y", GINT_TO_POINTER(out_rect->y));
+        g_object_set_data(G_OBJECT(ui->popup_win), "fs-top-pad", GINT_TO_POINTER(top_pad));
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-w", GINT_TO_POINTER(out_rect->width));
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-h", GINT_TO_POINTER(out_rect->height));
     }
@@ -3001,9 +3012,11 @@ static void build_fullscreen_paged_deck(StartMenuUI *ui, GtkWidget *cat_box, con
     gint fs_rows      = (rows_set > 0) ? CLAMP(rows_set, 2, 6) : ((st == START_STYLE_GNOME) ? 3 : 4);
     StartCatDisplayMode cat_mode = shell->start_style_cat_mode[st];
 
+    gboolean mac_rows = fs_mac_look(shell);
     gint avail_grid_h = MAX(220, fs_rect->height - 190 - reserve_h);
-    gint max_row_h    = (avail_grid_h / fs_rows) - 12;
-    gint ideal_cell_h = MAX(76, grid_icon_px + 34 + label_pt * 2);
+    gint max_row_h    = (avail_grid_h / fs_rows) - (mac_rows ? CLAMP(shell->launchpad_row_gap, 0, 60) : 12);
+    gint ideal_cell_h = mac_rows ? grid_icon_px + label_pt * 3 + 14      /* icon + two label lines */
+                                 : MAX(76, grid_icon_px + 34 + label_pt * 2);
     gint cell_h       = CLAMP(MIN(ideal_cell_h, max_row_h), 68, 165);
     gint cell_w       = MAX(88, grid_icon_px + 50);
     gint items_per_page = MAX(fs_cols * fs_rows, 6);
@@ -3100,8 +3113,8 @@ static void build_fullscreen_paged_deck(StartMenuUI *ui, GtkWidget *cat_box, con
             gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(page_flow), TRUE);
             gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(page_flow), fs_cols);
             gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(page_flow), fs_cols);
-            gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(page_flow), 14);
-            gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(page_flow), 10);
+            gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(page_flow), mac_rows ? CLAMP(shell->launchpad_col_gap, 0, 60) : 14);
+            gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(page_flow), mac_rows ? CLAMP(shell->launchpad_row_gap, 0, 60) : 10);
             gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(page_flow), GTK_SELECTION_SINGLE);
             gtk_widget_add_events(page_flow, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
             g_signal_connect(page_flow, "scroll-event", G_CALLBACK(on_fs_deck_scroll), ui);
@@ -4453,6 +4466,8 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         gtk_widget_set_size_request(ui->popup_win, fs_rect.width, fs_rect.height);
         gtk_window_resize(GTK_WINDOW(ui->popup_win), fs_rect.width, fs_rect.height);
         gtk_container_set_border_width(GTK_CONTAINER(ui->root_container), 16);
+        gint lp_top_pad = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(ui->popup_win), "fs-top-pad"));
+        if (mac_look && lp_top_pad > 0) gtk_widget_set_margin_top(ui->root_container, lp_top_pad);
 
         gboolean search_top = (is_gnome || mac_look) ? TRUE : should_place_search_top(shell, TRUE);
         if (is_gnome) gtk_entry_set_placeholder_text(GTK_ENTRY(ui->search_entry), "Type to search");
@@ -4479,7 +4494,7 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         }
 
         GtkWidget *search_center_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-        gtk_widget_set_size_request(ui->search_entry, 420, 34);
+        gtk_widget_set_size_request(ui->search_entry, mac_look ? CLAMP(shell->launchpad_search_w, 160, 700) : 420, 34);
         gtk_widget_set_halign(ui->search_entry, GTK_ALIGN_CENTER);
         gtk_box_pack_start(GTK_BOX(search_center_box), ui->search_entry, TRUE, FALSE, 0);
 
@@ -4510,7 +4525,7 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         ui->fs_page_stack = gtk_stack_new();
         gtk_stack_set_transition_duration(GTK_STACK(ui->fs_page_stack),
                                           (guint)shell_anim_ms(250));   /* GNOME's PAGE_SWITCH_TIME, for Launchpad too */
-        build_fullscreen_paged_deck(ui, cat_box, &fs_rect, is_gnome || mac_look, is_gnome ? 130 : (mac_look ? lp_gap - 60 : 0));
+        build_fullscreen_paged_deck(ui, cat_box, &fs_rect, is_gnome || mac_look, is_gnome ? 130 : (mac_look ? lp_gap - 60 + lp_top_pad : 0));
 
         GtkWidget *deck_eb = gtk_event_box_new();
         gtk_event_box_set_visible_window(GTK_EVENT_BOX(deck_eb), FALSE);
