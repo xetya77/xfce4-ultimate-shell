@@ -215,6 +215,9 @@ typedef struct {
     gboolean               tray_enable_audio;
     gboolean               tray_enable_battery;
     gboolean               tray_enable_clipboard;
+    gboolean               launchpad_mac;          /* Launchpad: macOS look (no categories / arrows / bottom bar) */
+    gint                   launchpad_bottom_gap;   /* Launchpad: px kept free under the page dots (for Plank) */
+    gint                   launchpad_bg_opacity;   /* Launchpad: background opacity, 0 - 100 % */
     gboolean               tray_enable_caps;    /* built-in Caps Lock indicator (tray icon while Caps Lock is on) */
     gboolean              tray_enable_removable;
     gboolean              tray_enable_bluetooth;

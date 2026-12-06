@@ -109,6 +109,11 @@ static gboolean sm_style_fullscreen(UltimateShell *shell) {
     return shell && (shell->start_style == START_STYLE_FULLSCREEN || shell->start_style == START_STYLE_GNOME);
 }
 
+/* Launchpad's macOS look: a single A–Z run of pages, no category bar / arrows / bottom bar */
+static gboolean fs_mac_look(UltimateShell *shell) {
+    return shell && shell->start_style == START_STYLE_FULLSCREEN && shell->launchpad_mac;
+}
+
 static void win10_fill_tiles(StartMenuUI *ui);
 static void win10_append_resize_menu(GtkWidget *menu, GAppInfo *app);
 static void win10_show_letter_picker(StartMenuUI *ui);
@@ -1816,7 +1821,7 @@ static gboolean fs_dots_anim_tick(gpointer data) {
     compute_dots_window(ui->fs_total_pages, ui->fs_current_page, &win_start, &vis);
     gboolean moving = FALSE;
     for (gint i = 0; i < vis && i < FS_DOTS_MAX; i++) {
-        gdouble t = (win_start + i == ui->fs_current_page) ? FS_PILL_W : FS_DOT;
+        gdouble t = (win_start + i == ui->fs_current_page && !fs_mac_look(ui->shell)) ? FS_PILL_W : FS_DOT;
         gdouble d = t - g_fs_dot_w[i];
         if (fabs(d) > 0.25) { g_fs_dot_w[i] += d * 0.28; moving = TRUE; }
         else g_fs_dot_w[i] = t;
@@ -1836,7 +1841,7 @@ static gdouble fs_dots_layout(StartMenuUI *ui, GtkWidget *widget, gint *win_star
     }
     gdouble total = 0;
     for (gint i = 0; i < *vis && i < FS_DOTS_MAX; i++) {
-        gdouble t = (*win_start + i == ui->fs_current_page) ? FS_PILL_W : FS_DOT;
+        gdouble t = (*win_start + i == ui->fs_current_page && !fs_mac_look(ui->shell)) ? FS_PILL_W : FS_DOT;
         if (g_fs_dot_w[i] <= 0) g_fs_dot_w[i] = t;
         if (fabs(g_fs_dot_w[i] - t) > 0.25) need_anim = TRUE;
         total += g_fs_dot_w[i] + (i ? FS_DOT_GAP : 0);
@@ -1872,11 +1877,13 @@ static gboolean on_draw_fs_dots(GtkWidget *widget, cairo_t *cr, StartMenuUI *ui)
     gdouble xs[FS_DOTS_MAX];
     gdouble total = fs_dots_layout(ui, widget, &win_start, &vis, xs);
 
-    /* soft rounded track behind the dots */
-    gdouble th = FS_DOT * 3.0;
-    fs_rounded_rect(cr, xs[0] - FS_DOT * 1.4, (h - th) / 2.0, total + FS_DOT * 2.8, th);
-    cairo_set_source_rgba(cr, 0.12, 0.12, 0.14, 0.55);
-    cairo_fill(cr);
+    gboolean mac = fs_mac_look(ui->shell);
+    if (!mac) {   /* soft rounded track behind the dots (macOS draws bare dots) */
+        gdouble th = FS_DOT * 3.0;
+        fs_rounded_rect(cr, xs[0] - FS_DOT * 1.4, (h - th) / 2.0, total + FS_DOT * 2.8, th);
+        cairo_set_source_rgba(cr, 0.12, 0.12, 0.14, 0.55);
+        cairo_fill(cr);
+    }
 
     ShellPalette pl;
     shell_palette_get(ui->shell, &pl);
@@ -1889,8 +1896,8 @@ static gboolean on_draw_fs_dots(GtkWidget *widget, cairo_t *cr, StartMenuUI *ui)
         gdouble a = 0.45;
         if ((win_start > 0 && i == 0) || (win_start + vis < ui->fs_total_pages && i == vis - 1)) a = 0.22;
         fs_rounded_rect(cr, xs[i], cy - FS_DOT / 2.0, g_fs_dot_w[i], FS_DOT);
-        if (on) cairo_set_source_rgba(cr, ac.red, ac.green, ac.blue, 1.0);
-        else    cairo_set_source_rgba(cr, 0.92, 0.92, 0.94, a);
+        if (on) { if (mac) cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0); else cairo_set_source_rgba(cr, ac.red, ac.green, ac.blue, 1.0); }
+        else    cairo_set_source_rgba(cr, 0.92, 0.92, 0.94, mac ? a * 0.75 : a);
         cairo_fill(cr);
     }
     return FALSE;
@@ -2985,13 +2992,13 @@ static void compute_fullscreen_menu_workarea(StartMenuUI *ui, GdkRectangle *out_
 static void build_fullscreen_paged_deck(StartMenuUI *ui, GtkWidget *cat_box, const GdkRectangle *fs_rect,
                                         gboolean all_only, gint reserve_h) {
     UltimateShell *shell = ui->shell;
-    const gint st = all_only ? START_STYLE_GNOME : START_STYLE_FULLSCREEN;
+    const gint st = (shell->start_style == START_STYLE_GNOME) ? START_STYLE_GNOME : START_STYLE_FULLSCREEN;
     gint cat_icon_px  = (shell->start_style_cat_icon[st] > 0) ? CLAMP(shell->start_style_cat_icon[st], 16, 32) : 18;
     gint grid_icon_px = (shell->start_style_grid_icon[st] > 0) ? CLAMP(shell->start_style_grid_icon[st], 32, 96) : 52;
     gint label_pt     = (shell->start_style_label_pt[st] > 0) ? CLAMP(shell->start_style_label_pt[st], 8, 20) : 11;
     gint fs_cols      = (shell->start_style_grid_cols[st] > 0) ? CLAMP(shell->start_style_grid_cols[st], 4, 10) : 7;
-    gint rows_set     = all_only ? shell->start_gnome_rows : shell->start_style_fs_rows;
-    gint fs_rows      = (rows_set > 0) ? CLAMP(rows_set, 2, 6) : (all_only ? 3 : 4);
+    gint rows_set     = (st == START_STYLE_GNOME) ? shell->start_gnome_rows : shell->start_style_fs_rows;
+    gint fs_rows      = (rows_set > 0) ? CLAMP(rows_set, 2, 6) : ((st == START_STYLE_GNOME) ? 3 : 4);
     StartCatDisplayMode cat_mode = shell->start_style_cat_mode[st];
 
     gint avail_grid_h = MAX(220, fs_rect->height - 190 - reserve_h);
@@ -3106,7 +3113,7 @@ static void build_fullscreen_paged_deck(StartMenuUI *ui, GtkWidget *cat_box, con
             while (iter != NULL && count_on_page < items_per_page) {
                 GAppInfo *app = G_APP_INFO(iter->data);
                 GtkWidget *tile = create_grid_tile_for_app(ui, app, grid_icon_px, label_pt, cell_w, cell_h);
-                if (all_only) gnome_make_tile_draggable(gtk_bin_get_child(GTK_BIN(tile)), app);
+                if (st == START_STYLE_GNOME) gnome_make_tile_draggable(gtk_bin_get_child(GTK_BIN(tile)), app);
                 g_ptr_array_add(page_apps, app);
                 gtk_container_add(GTK_CONTAINER(page_flow), tile);
                 count_on_page++;
@@ -4421,6 +4428,8 @@ void start_menu_rebuild_style(UltimateShell *shell) {
     gboolean is_gnome = (style == START_STYLE_GNOME);
     gboolean show_user = shell->start_show_user_header;
     StartCatDisplayMode cat_mode = shell->start_style_cat_mode[st];
+    gboolean mac_look = fs_mac_look(shell);
+    gint lp_gap = CLAMP(shell->launchpad_bottom_gap, 0, 300);
 
     g_object_set_data(G_OBJECT(ui->popup_win), "is-fullscreen-start",
                       GINT_TO_POINTER(sm_style_fullscreen(shell) ? 1 : 0));
@@ -4445,8 +4454,29 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         gtk_window_resize(GTK_WINDOW(ui->popup_win), fs_rect.width, fs_rect.height);
         gtk_container_set_border_width(GTK_CONTAINER(ui->root_container), 16);
 
-        gboolean search_top = is_gnome ? TRUE : should_place_search_top(shell, TRUE);
+        gboolean search_top = (is_gnome || mac_look) ? TRUE : should_place_search_top(shell, TRUE);
         if (is_gnome) gtk_entry_set_placeholder_text(GTK_ENTRY(ui->search_entry), "Type to search");
+        if (mac_look) {
+            gtk_entry_set_placeholder_text(GTK_ENTRY(ui->search_entry), "Search Applications");
+            gtk_style_context_add_class(gtk_widget_get_style_context(ui->search_entry), "fs-mac-search");
+        }
+        if (!is_gnome) {   /* Launchpad: its own background opacity, flush with the screen; pill-shaped search for the macOS look */
+            static GtkCssProvider *lpcss = NULL;
+            if (!lpcss) {
+                lpcss = gtk_css_provider_new();
+                gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(lpcss),
+                                                          GTK_STYLE_PROVIDER_PRIORITY_USER + 110);
+            }
+            gchar *lcss = g_strdup_printf(
+                "window.ultimate-popup-win.fullscreen-launchpad:not(.gnome-app-grid) {"
+                "  background-color: alpha(@theme_bg_color, %.2f); background-image: none; border: none; border-radius: 0; }"
+                "entry.fs-mac-search {"
+                "  border-radius: 999px; background-image: none; background-color: alpha(@theme_fg_color, 0.12);"
+                "  border: 1px solid alpha(@theme_fg_color, 0.20); padding: 4px 12px; min-height: 26px; }",
+                CLAMP(shell->launchpad_bg_opacity, 0, 100) / 100.0);
+            gtk_css_provider_load_from_data(lpcss, lcss, -1, NULL);
+            g_free(lcss);
+        }
 
         GtkWidget *search_center_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         gtk_widget_set_size_request(ui->search_entry, 420, 34);
@@ -4480,7 +4510,7 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         ui->fs_page_stack = gtk_stack_new();
         gtk_stack_set_transition_duration(GTK_STACK(ui->fs_page_stack),
                                           (guint)shell_anim_ms(250));   /* GNOME's PAGE_SWITCH_TIME, for Launchpad too */
-        build_fullscreen_paged_deck(ui, cat_box, &fs_rect, is_gnome, is_gnome ? 130 : 0);
+        build_fullscreen_paged_deck(ui, cat_box, &fs_rect, is_gnome || mac_look, is_gnome ? 130 : (mac_look ? lp_gap - 60 : 0));
 
         GtkWidget *deck_eb = gtk_event_box_new();
         gtk_event_box_set_visible_window(GTK_EVENT_BOX(deck_eb), FALSE);
@@ -4506,18 +4536,20 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         g_signal_connect(prev_page_btn, "clicked", G_CALLBACK(on_fs_prev_page_clicked), ui);
         g_signal_connect(next_page_btn, "clicked", G_CALLBACK(on_fs_next_page_clicked), ui);
 
-        if (!is_gnome) gtk_box_pack_start(GTK_BOX(deck_nav_hbox), prev_page_btn, FALSE, FALSE, 4);
+        if (!is_gnome && !mac_look) gtk_box_pack_start(GTK_BOX(deck_nav_hbox), prev_page_btn, FALSE, FALSE, 4);
         if (is_gnome) {   /* the neighbouring pages peek in at the sides (click one to go there) */
             ui->gnome_peek_prev = gnome_make_peek(ui, -1);
             gtk_box_pack_start(GTK_BOX(deck_nav_hbox), ui->gnome_peek_prev, FALSE, FALSE, 0);
         }
         gtk_box_pack_start(GTK_BOX(deck_nav_hbox), ui->fs_page_stack, TRUE, TRUE, 0);
-        if (!is_gnome) gtk_box_pack_end(GTK_BOX(deck_nav_hbox), next_page_btn, FALSE, FALSE, 4);
+        if (!is_gnome && !mac_look) gtk_box_pack_end(GTK_BOX(deck_nav_hbox), next_page_btn, FALSE, FALSE, 4);
         else {
-            gtk_widget_destroy(prev_page_btn); gtk_widget_destroy(next_page_btn);   /* GNOME: no arrows */
-            ui->gnome_peek_next = gnome_make_peek(ui, 1);
-            gtk_box_pack_end(GTK_BOX(deck_nav_hbox), ui->gnome_peek_next, FALSE, FALSE, 0);
-            gnome_update_peeks(ui);
+            gtk_widget_destroy(prev_page_btn); gtk_widget_destroy(next_page_btn);   /* GNOME / macOS look: no arrows */
+            if (is_gnome) {
+                ui->gnome_peek_next = gnome_make_peek(ui, 1);
+                gtk_box_pack_end(GTK_BOX(deck_nav_hbox), ui->gnome_peek_next, FALSE, FALSE, 0);
+                gnome_update_peeks(ui);
+            }
         }
         gtk_container_add(GTK_CONTAINER(deck_eb), deck_nav_hbox);
 
@@ -4549,11 +4581,12 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         g_signal_connect(ui->fs_dots_da, "scroll-event", G_CALLBACK(on_fs_deck_scroll), ui);
 
         GtkWidget *bottom_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-        if (show_user) {
+        if (show_user && !mac_look) {
             gtk_box_pack_start(GTK_BOX(bottom_bar), create_user_avatar_chip(34), FALSE, FALSE, 4);
         }
         gtk_box_set_center_widget(GTK_BOX(bottom_bar), ui->fs_dots_da);
-        gtk_box_pack_end(GTK_BOX(bottom_bar), create_action_buttons_box(ui, FALSE), FALSE, FALSE, 0);
+        if (!mac_look) gtk_box_pack_end(GTK_BOX(bottom_bar), create_action_buttons_box(ui, FALSE), FALSE, FALSE, 0);
+        else gtk_widget_set_margin_bottom(bottom_bar, lp_gap);   /* macOS look: only the dots, with room for Plank below */
 
         if (search_top) {
             gtk_box_pack_start(GTK_BOX(ui->root_container), search_center_box, FALSE, FALSE, 0);
@@ -4575,8 +4608,8 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         }
         /* GNOME has no category bar: kept (the page logic uses its buttons) but never shown */
         gtk_box_pack_start(GTK_BOX(ui->root_container), cat_outer_bar, FALSE, FALSE, 0);
-        if (is_gnome) gtk_widget_set_no_show_all(cat_outer_bar, TRUE);
-        ui->rec_widget = is_gnome ? NULL : build_recommended_section(ui, 4);
+        if (is_gnome || mac_look) gtk_widget_set_no_show_all(cat_outer_bar, TRUE);
+        ui->rec_widget = (is_gnome || mac_look) ? NULL : build_recommended_section(ui, 4);
         if (ui->rec_widget) {
             gtk_widget_set_halign(ui->rec_widget, GTK_ALIGN_CENTER);
             gtk_widget_set_size_request(ui->rec_widget, MIN(fs_rect.width - 200, 900), -1);
@@ -4586,7 +4619,7 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         if (!search_top) {
             gtk_box_pack_start(GTK_BOX(ui->root_container), search_center_box, FALSE, FALSE, 0);
         }
-        gtk_box_pack_start(GTK_BOX(ui->root_container), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 2);
+        if (!mac_look) gtk_box_pack_start(GTK_BOX(ui->root_container), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 2);
         gtk_box_pack_start(GTK_BOX(ui->root_container), bottom_bar, FALSE, FALSE, 0);
 
         fs_sync_active_category_pill(ui);
