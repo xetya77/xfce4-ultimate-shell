@@ -173,13 +173,55 @@ static void lp_panel_hide(UltimateShell *shell) {
     gtk_widget_set_opacity(top, 0.0);
 }
 
+/* Fill of the strip where the panel is: a click-through dock-type window with the same translucent colour. */
+static GtkWidget *g_lp_strip = NULL;
+
+static void lp_strip_hide(void) {
+    if (g_lp_strip) gtk_widget_hide(g_lp_strip);
+}
+
+static void lp_strip_show(UltimateShell *shell, gint x, gint y, gint w, gint h) {
+    if (h <= 0 || w <= 0) { lp_strip_hide(); return; }
+    if (!g_lp_strip) {
+        g_lp_strip = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+        gtk_window_set_decorated(GTK_WINDOW(g_lp_strip), FALSE);
+        gtk_window_set_type_hint(GTK_WINDOW(g_lp_strip), GDK_WINDOW_TYPE_HINT_DOCK);
+        gtk_window_set_skip_taskbar_hint(GTK_WINDOW(g_lp_strip), TRUE);
+        gtk_window_set_skip_pager_hint(GTK_WINDOW(g_lp_strip), TRUE);
+        gtk_window_set_accept_focus(GTK_WINDOW(g_lp_strip), FALSE);
+        GdkScreen *scr = gdk_screen_get_default();
+        GdkVisual *vis = gdk_screen_get_rgba_visual(scr);
+        if (vis) gtk_widget_set_visual(g_lp_strip, vis);
+        gtk_widget_set_app_paintable(g_lp_strip, TRUE);
+        g_signal_connect(g_lp_strip, "draw", G_CALLBACK(on_launchpad_bg_draw), NULL);
+    }
+    g_object_set_data(G_OBJECT(g_lp_strip), "lp-fill", GINT_TO_POINTER(CLAMP(shell->launchpad_bg_opacity, 0, 100) + 1));
+    gtk_window_resize(GTK_WINDOW(g_lp_strip), w, h);
+    gtk_window_move(GTK_WINDOW(g_lp_strip), x, y);
+    gtk_widget_show(g_lp_strip);
+    gtk_window_move(GTK_WINDOW(g_lp_strip), x, y);
+    GdkWindow *gw = gtk_widget_get_window(g_lp_strip);
+    if (gw) {                                          /* no input: pointer and clicks go to what is below */
+        cairo_region_t *empty = cairo_region_create();
+        gdk_window_input_shape_combine_region(gw, empty, 0, 0);
+        cairo_region_destroy(empty);
+    }
+}
+
 static void on_lp_window_map(GtkWidget *w, UltimateShell *shell) {
     if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "is-fullscreen-start")) == 1 &&
-        fs_mac_look(shell) && shell->launchpad_hide_panel && shell->mode == LAYOUT_MACOS)
+        fs_mac_look(shell) && shell->launchpad_hide_panel && shell->mode == LAYOUT_MACOS) {
         lp_panel_hide(shell);
+        gint sh = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "fs-strip-h"));
+        gint sx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "fs-x"));
+        gint sw = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "fs-w"));
+        gint sy = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "fs-y")) - sh;
+        lp_strip_show(shell, sx, sy, sw, sh);
+    }
 }
 
 static void on_lp_window_unmap(GtkWidget *w, UltimateShell *shell) {
+    lp_strip_hide();
     lp_panel_restore(shell);
 }
 
@@ -3046,12 +3088,14 @@ static void compute_fullscreen_menu_workarea(StartMenuUI *ui, GdkRectangle *out_
     }
 
     gint top_pad = 0;
+    gint strip_h = 0;
     if (fs_mac_look(ui->shell) && ui->shell->mode == LAYOUT_MACOS) {
         if (ui->shell->launchpad_cover_panel) {
             /* full-screen background: this window sits below the panel and Plank (they are drawn on top of it),
                so it covers the whole monitor; the content keeps clear of the panel strip */
-            top_pad     = MAX(0, top_edge - geom.y);
-            top_edge    = geom.y;
+            /* a normal window cannot start above the panel's work area; the strip above it is filled
+               by a small helper window (lp_strip_show) so the whole screen is dimmed evenly */
+            strip_h     = MAX(0, top_edge - geom.y);
             bottom_edge = geom.y + geom.height;
             left_edge   = geom.x;
             right_edge  = geom.x + geom.width;
@@ -3070,6 +3114,7 @@ static void compute_fullscreen_menu_workarea(StartMenuUI *ui, GdkRectangle *out_
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-x", GINT_TO_POINTER(out_rect->x));
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-y", GINT_TO_POINTER(out_rect->y));
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-top-pad", GINT_TO_POINTER(top_pad));
+        g_object_set_data(G_OBJECT(ui->popup_win), "fs-strip-h", GINT_TO_POINTER(strip_h));
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-w", GINT_TO_POINTER(out_rect->width));
         g_object_set_data(G_OBJECT(ui->popup_win), "fs-h", GINT_TO_POINTER(out_rect->height));
     }
@@ -4588,6 +4633,13 @@ void start_menu_rebuild_style(UltimateShell *shell) {
             gchar *lcss = g_strdup_printf(
                 "window.ultimate-popup-win.fullscreen-launchpad:not(.gnome-app-grid) {"
                 "  background-color: alpha(@theme_bg_color, %.2f); background-image: none; border: none; border-radius: 0; }"
+                "window.ultimate-popup-win.fullscreen-launchpad:not(.gnome-app-grid) flowboxchild:hover,"
+                "window.ultimate-popup-win.fullscreen-launchpad:not(.gnome-app-grid) flowboxchild:selected,"
+                "window.ultimate-popup-win.fullscreen-launchpad:not(.gnome-app-grid) flowboxchild:focus {"
+                "  background-color: transparent; background-image: none; color: @theme_fg_color; }"
+                "window.ultimate-popup-win.fullscreen-launchpad:not(.gnome-app-grid) .app-grid-tile:hover,"
+                "window.ultimate-popup-win.fullscreen-launchpad:not(.gnome-app-grid) .app-grid-tile.app-tile-hovered {"
+                "  background-color: alpha(@theme_fg_color, 0.14); border-color: transparent; border-radius: 14px; }"
                 "entry.fs-mac-search {"
                 "  border-radius: 999px; background-image: none; background-color: alpha(@theme_fg_color, 0.12);"
                 "  border: 1px solid alpha(@theme_fg_color, 0.20); padding: 4px 12px; min-height: 26px; }",
