@@ -131,61 +131,46 @@ static gboolean on_launchpad_bg_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
 
 /* ---- Launchpad hides the panel while it is open (like the macOS menu bar) ----
    The panel is a dock window the window manager always draws above normal windows, so it cannot be
-   covered. Instead the panel's own auto-hide is switched on for as long as the Launchpad is open and
-   the previous value is put back when it closes. The original value is also kept in xfconf, so a
-   crash while open cannot leave the panel stuck in auto-hide (it is restored the next time). */
-#define LP_SAVED_KEY "/plugins/ultimateshell/panel_autohide_saved"
-static gboolean g_lp_panel_overridden = FALSE;
+   covered. The plugin runs inside the panel process, so the panel window is simply made fully
+   transparent while the Launchpad is open and made opaque again on close. Its space (strut) is left
+   alone, so maximised windows never move. Pointing at the panel brings it back while the pointer is on it. */
+static gboolean g_lp_panel_dim = FALSE;
 
-static gint lp_panel_number(UltimateShell *shell) {
-    if (!shell || !shell->channel || !shell->plugin) return -1;
-    gint uid = xfce_panel_plugin_get_unique_id(shell->plugin);
-    gint found = -1;
-    GPtrArray *panels = xfconf_channel_get_arrayv(shell->channel, "/panels");
-    if (!panels) return -1;
-    for (guint i = 0; i < panels->len && found < 0; i++) {
-        GValue *pv = g_ptr_array_index(panels, i);
-        if (!pv || !G_VALUE_HOLDS_INT(pv)) continue;
-        gint n = g_value_get_int(pv);
-        gchar *prop = g_strdup_printf("/panels/panel-%d/plugin-ids", n);
-        GPtrArray *ids = xfconf_channel_get_arrayv(shell->channel, prop);
-        g_free(prop);
-        if (!ids) continue;
-        for (guint j = 0; j < ids->len; j++) {
-            GValue *iv = g_ptr_array_index(ids, j);
-            if (iv && G_VALUE_HOLDS_INT(iv) && g_value_get_int(iv) == uid) { found = n; break; }
-        }
-        xfconf_array_free(ids);
-    }
-    xfconf_array_free(panels);
-    return found;
+static GtkWidget *lp_panel_toplevel(UltimateShell *shell) {
+    if (!shell || !shell->plugin) return NULL;
+    GtkWidget *top = gtk_widget_get_toplevel(GTK_WIDGET(shell->plugin));
+    return (top && GTK_IS_WINDOW(top)) ? top : NULL;
+}
+
+static gboolean on_lp_panel_enter(GtkWidget *w, GdkEventCrossing *e, gpointer data) {
+    if (g_lp_panel_dim) gtk_widget_set_opacity(w, 1.0);
+    return FALSE;
+}
+
+static gboolean on_lp_panel_leave(GtkWidget *w, GdkEventCrossing *e, gpointer data) {
+    if (g_lp_panel_dim && e->detail != GDK_NOTIFY_INFERIOR) gtk_widget_set_opacity(w, 0.0);
+    return FALSE;
 }
 
 static void lp_panel_restore(UltimateShell *shell) {
-    if (!shell || !shell->channel) return;
-    if (!g_lp_panel_overridden && !xfconf_channel_has_property(shell->channel, LP_SAVED_KEY)) return;
-    gint n = lp_panel_number(shell);
-    if (n >= 0 && xfconf_channel_has_property(shell->channel, LP_SAVED_KEY)) {
-        gchar *prop = g_strdup_printf("/panels/panel-%d/autohide-behavior", n);
-        xfconf_channel_set_int(shell->channel, prop, xfconf_channel_get_int(shell->channel, LP_SAVED_KEY, 0));
-        g_free(prop);
-    }
-    xfconf_channel_reset_property(shell->channel, LP_SAVED_KEY, FALSE);
-    g_lp_panel_overridden = FALSE;
+    if (!g_lp_panel_dim) return;
+    g_lp_panel_dim = FALSE;
+    GtkWidget *top = lp_panel_toplevel(shell);
+    if (top) gtk_widget_set_opacity(top, 1.0);
 }
 
 static void lp_panel_hide(UltimateShell *shell) {
-    if (!shell || !shell->channel || g_lp_panel_overridden) return;
-    gint n = lp_panel_number(shell);
-    if (n < 0) return;
-    gchar *prop = g_strdup_printf("/panels/panel-%d/autohide-behavior", n);
-    gint cur = xfconf_channel_get_int(shell->channel, prop, 0);
-    if (cur != 2) {                                   /* already "always" -> nothing to change or to restore */
-        xfconf_channel_set_int(shell->channel, LP_SAVED_KEY, cur);
-        xfconf_channel_set_int(shell->channel, prop, 2);
-        g_lp_panel_overridden = TRUE;
+    if (g_lp_panel_dim) return;
+    GtkWidget *top = lp_panel_toplevel(shell);
+    if (!top) return;
+    if (!g_object_get_data(G_OBJECT(top), "lp-panel-hooked")) {
+        gtk_widget_add_events(top, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+        g_signal_connect(top, "enter-notify-event", G_CALLBACK(on_lp_panel_enter), NULL);
+        g_signal_connect(top, "leave-notify-event", G_CALLBACK(on_lp_panel_leave), NULL);
+        g_object_set_data(G_OBJECT(top), "lp-panel-hooked", GINT_TO_POINTER(1));
     }
-    g_free(prop);
+    g_lp_panel_dim = TRUE;
+    gtk_widget_set_opacity(top, 0.0);
 }
 
 static void on_lp_window_map(GtkWidget *w, UltimateShell *shell) {
@@ -4554,10 +4539,6 @@ void start_menu_rebuild_style(UltimateShell *shell) {
            and the window raised last wins: with a full-screen Launchpad Plank ended up dimmed behind it.
            A plain normal-layer window stays under Plank and under the panel. */
         gtk_window_set_keep_above(GTK_WINDOW(ui->popup_win), !lp_cover);
-        {   /* an earlier session may have ended while the panel was switched to auto-hide */
-            static gboolean recovered = FALSE;
-            if (!recovered) { recovered = TRUE; lp_panel_restore(shell); }
-        }
         gtk_widget_set_app_paintable(ui->popup_win, lp_win);
         g_object_set_data(G_OBJECT(ui->popup_win), "lp-fill",
                           GINT_TO_POINTER(lp_win ? CLAMP(shell->launchpad_bg_opacity, 0, 100) + 1 : 0));

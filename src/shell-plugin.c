@@ -5422,7 +5422,7 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_cov), shell->launchpad_cover_panel);
         g_signal_connect(chk_cov, "toggled", G_CALLBACK(on_launchpad_cover_toggled), shell);
         gtk_box_pack_start(GTK_BOX(vbox_sm), chk_cov, FALSE, FALSE, 0);
-        GtkWidget *chk_hp = gtk_check_button_new_with_label("Launchpad: hide the panel while it is open (temporary panel auto-hide, restored on close)");
+        GtkWidget *chk_hp = gtk_check_button_new_with_label("Launchpad: hide the panel while it is open (it is made invisible; point at the top edge to show it)");
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_hp), shell->launchpad_hide_panel);
         g_signal_connect(chk_hp, "toggled", G_CALLBACK(on_launchpad_hidepanel_toggled), shell);
         gtk_box_pack_start(GTK_BOX(vbox_sm), chk_hp, FALSE, FALSE, 0);
