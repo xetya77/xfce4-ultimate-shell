@@ -129,6 +129,75 @@ static gboolean on_launchpad_bg_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
     return FALSE;
 }
 
+/* ---- Launchpad hides the panel while it is open (like the macOS menu bar) ----
+   The panel is a dock window the window manager always draws above normal windows, so it cannot be
+   covered. Instead the panel's own auto-hide is switched on for as long as the Launchpad is open and
+   the previous value is put back when it closes. The original value is also kept in xfconf, so a
+   crash while open cannot leave the panel stuck in auto-hide (it is restored the next time). */
+#define LP_SAVED_KEY "/plugins/ultimateshell/panel_autohide_saved"
+static gboolean g_lp_panel_overridden = FALSE;
+
+static gint lp_panel_number(UltimateShell *shell) {
+    if (!shell || !shell->channel || !shell->plugin) return -1;
+    gint uid = xfce_panel_plugin_get_unique_id(shell->plugin);
+    gint found = -1;
+    GPtrArray *panels = xfconf_channel_get_arrayv(shell->channel, "/panels");
+    if (!panels) return -1;
+    for (guint i = 0; i < panels->len && found < 0; i++) {
+        GValue *pv = g_ptr_array_index(panels, i);
+        if (!pv || !G_VALUE_HOLDS_INT(pv)) continue;
+        gint n = g_value_get_int(pv);
+        gchar *prop = g_strdup_printf("/panels/panel-%d/plugin-ids", n);
+        GPtrArray *ids = xfconf_channel_get_arrayv(shell->channel, prop);
+        g_free(prop);
+        if (!ids) continue;
+        for (guint j = 0; j < ids->len; j++) {
+            GValue *iv = g_ptr_array_index(ids, j);
+            if (iv && G_VALUE_HOLDS_INT(iv) && g_value_get_int(iv) == uid) { found = n; break; }
+        }
+        xfconf_array_free(ids);
+    }
+    xfconf_array_free(panels);
+    return found;
+}
+
+static void lp_panel_restore(UltimateShell *shell) {
+    if (!shell || !shell->channel) return;
+    if (!g_lp_panel_overridden && !xfconf_channel_has_property(shell->channel, LP_SAVED_KEY)) return;
+    gint n = lp_panel_number(shell);
+    if (n >= 0 && xfconf_channel_has_property(shell->channel, LP_SAVED_KEY)) {
+        gchar *prop = g_strdup_printf("/panels/panel-%d/autohide-behavior", n);
+        xfconf_channel_set_int(shell->channel, prop, xfconf_channel_get_int(shell->channel, LP_SAVED_KEY, 0));
+        g_free(prop);
+    }
+    xfconf_channel_reset_property(shell->channel, LP_SAVED_KEY, FALSE);
+    g_lp_panel_overridden = FALSE;
+}
+
+static void lp_panel_hide(UltimateShell *shell) {
+    if (!shell || !shell->channel || g_lp_panel_overridden) return;
+    gint n = lp_panel_number(shell);
+    if (n < 0) return;
+    gchar *prop = g_strdup_printf("/panels/panel-%d/autohide-behavior", n);
+    gint cur = xfconf_channel_get_int(shell->channel, prop, 0);
+    if (cur != 2) {                                   /* already "always" -> nothing to change or to restore */
+        xfconf_channel_set_int(shell->channel, LP_SAVED_KEY, cur);
+        xfconf_channel_set_int(shell->channel, prop, 2);
+        g_lp_panel_overridden = TRUE;
+    }
+    g_free(prop);
+}
+
+static void on_lp_window_map(GtkWidget *w, UltimateShell *shell) {
+    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "is-fullscreen-start")) == 1 &&
+        fs_mac_look(shell) && shell->launchpad_hide_panel && shell->mode == LAYOUT_MACOS)
+        lp_panel_hide(shell);
+}
+
+static void on_lp_window_unmap(GtkWidget *w, UltimateShell *shell) {
+    lp_panel_restore(shell);
+}
+
 static void win10_fill_tiles(StartMenuUI *ui);
 static void win10_append_resize_menu(GtkWidget *menu, GAppInfo *app);
 static void win10_show_letter_picker(StartMenuUI *ui);
@@ -4481,12 +4550,22 @@ void start_menu_rebuild_style(UltimateShell *shell) {
         /* a normal (not popup-menu) window sits below the panel and Plank, so both stay visible over the Launchpad */
         gtk_window_set_type_hint(GTK_WINDOW(ui->popup_win),
                                  lp_cover ? GDK_WINDOW_TYPE_HINT_NORMAL : GDK_WINDOW_TYPE_HINT_POPUP_MENU);
+        /* Plank asks to be "above" itself, which puts it in the same layer as a keep-above window,
+           and the window raised last wins: with a full-screen Launchpad Plank ended up dimmed behind it.
+           A plain normal-layer window stays under Plank and under the panel. */
+        gtk_window_set_keep_above(GTK_WINDOW(ui->popup_win), !lp_cover);
+        {   /* an earlier session may have ended while the panel was switched to auto-hide */
+            static gboolean recovered = FALSE;
+            if (!recovered) { recovered = TRUE; lp_panel_restore(shell); }
+        }
         gtk_widget_set_app_paintable(ui->popup_win, lp_win);
         g_object_set_data(G_OBJECT(ui->popup_win), "lp-fill",
                           GINT_TO_POINTER(lp_win ? CLAMP(shell->launchpad_bg_opacity, 0, 100) + 1 : 0));
         if (!g_object_get_data(G_OBJECT(ui->popup_win), "lp-draw-connected")) {
             g_signal_connect(ui->popup_win, "draw", G_CALLBACK(on_launchpad_bg_draw), NULL);
             g_object_set_data(G_OBJECT(ui->popup_win), "lp-draw-connected", GINT_TO_POINTER(1));
+            g_signal_connect(ui->popup_win, "map", G_CALLBACK(on_lp_window_map), shell);
+            g_signal_connect(ui->popup_win, "unmap", G_CALLBACK(on_lp_window_unmap), shell);
         }
     }
     if (sm_style_fullscreen(shell)) {

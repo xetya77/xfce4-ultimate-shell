@@ -217,6 +217,7 @@ typedef struct {
     gboolean               tray_enable_clipboard;
     gboolean               launchpad_mac;          /* Launchpad: macOS look (no categories / arrows / bottom bar) */
     gint                   launchpad_bottom_gap;   /* Launchpad: px kept free under the page dots (for Plank) */
+    gboolean               launchpad_hide_panel;   /* Launchpad: temporary panel auto-hide while it is open */
     gboolean               launchpad_cover_panel;  /* Launchpad: starts at the top of the screen, over the panel */
     gint                   launchpad_bottom_free;  /* Launchpad: px at the bottom left uncovered (Plank stays visible) */
     gint                   launchpad_search_w;     /* Launchpad macOS look: search bar width */

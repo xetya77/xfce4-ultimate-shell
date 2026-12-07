@@ -421,6 +421,7 @@ static void save_settings_to_xfconf(UltimateShell *shell) {
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_bottom_gap", shell->launchpad_bottom_gap);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_bg_opacity", shell->launchpad_bg_opacity);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/launchpad_cover_panel", shell->launchpad_cover_panel);
+    xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/launchpad_hide_panel", shell->launchpad_hide_panel);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_bottom_free", shell->launchpad_bottom_free);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_search_w", shell->launchpad_search_w);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/launchpad_row_gap", shell->launchpad_row_gap);
@@ -646,6 +647,7 @@ static void load_settings_from_xfconf(UltimateShell *shell) {
     shell->launchpad_bottom_gap = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_bottom_gap", 90), 0, 300) : 90;
     shell->launchpad_bg_opacity = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_bg_opacity", 35), 0, 100) : 35;
     shell->launchpad_cover_panel = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/launchpad_cover_panel", TRUE) : TRUE;
+    shell->launchpad_hide_panel = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/launchpad_hide_panel", TRUE) : TRUE;
     shell->launchpad_bottom_free = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_bottom_free", 80), 0, 400) : 80;
     shell->launchpad_search_w = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_search_w", 300), 160, 700) : 300;
     shell->launchpad_row_gap = shell->channel ? CLAMP(xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/launchpad_row_gap", 6), 0, 60) : 6;
@@ -2084,6 +2086,11 @@ static void on_launchpad_mac_toggled(GtkToggleButton *btn, UltimateShell *shell)
 static void on_launchpad_gap_spin(GtkSpinButton *spin, UltimateShell *shell) {
     shell->launchpad_bottom_gap = gtk_spin_button_get_value_as_int(spin);
     start_menu_rebuild_style(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_launchpad_hidepanel_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    shell->launchpad_hide_panel = gtk_toggle_button_get_active(btn);
     save_settings_to_xfconf(shell);
 }
 
@@ -5415,6 +5422,10 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_cov), shell->launchpad_cover_panel);
         g_signal_connect(chk_cov, "toggled", G_CALLBACK(on_launchpad_cover_toggled), shell);
         gtk_box_pack_start(GTK_BOX(vbox_sm), chk_cov, FALSE, FALSE, 0);
+        GtkWidget *chk_hp = gtk_check_button_new_with_label("Launchpad: hide the panel while it is open (temporary panel auto-hide, restored on close)");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_hp), shell->launchpad_hide_panel);
+        g_signal_connect(chk_hp, "toggled", G_CALLBACK(on_launchpad_hidepanel_toggled), shell);
+        gtk_box_pack_start(GTK_BOX(vbox_sm), chk_hp, FALSE, FALSE, 0);
         add_spin_setting_row(vbox_sm, "Launchpad: Bottom Strip Left Uncovered, for Plank (0 – 400 px; unused with full-screen background):", 0, 400, 5,
                              shell->launchpad_bottom_free, G_CALLBACK(on_launchpad_free_spin), shell);
         add_spin_setting_row(vbox_sm, "Launchpad: Search Bar Width (160 – 700 px):", 160, 700, 10,
