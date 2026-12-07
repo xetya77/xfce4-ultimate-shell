@@ -2087,6 +2087,12 @@ static void on_launchpad_gap_spin(GtkSpinButton *spin, UltimateShell *shell) {
     save_settings_to_xfconf(shell);
 }
 
+static void on_launchpad_cover_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    shell->launchpad_cover_panel = gtk_toggle_button_get_active(btn);
+    start_menu_rebuild_style(shell);
+    save_settings_to_xfconf(shell);
+}
+
 static void on_launchpad_free_spin(GtkSpinButton *spin, UltimateShell *shell) {
     shell->launchpad_bottom_free = gtk_spin_button_get_value_as_int(spin);
     start_menu_rebuild_style(shell);
@@ -5405,7 +5411,11 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
                              shell->launchpad_bottom_gap, G_CALLBACK(on_launchpad_gap_spin), shell);
         add_spin_setting_row(vbox_sm, "Launchpad: Background Opacity (0 – 100 %):", 0, 100, 5,
                              shell->launchpad_bg_opacity, G_CALLBACK(on_launchpad_bg_spin), shell);
-        add_spin_setting_row(vbox_sm, "Launchpad: Bottom Strip Left Uncovered, for Plank (0 – 400 px):", 0, 400, 5,
+        GtkWidget *chk_cov = gtk_check_button_new_with_label("Launchpad: full-screen background behind the panel and Plank (set Plank's Hide to None)");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk_cov), shell->launchpad_cover_panel);
+        g_signal_connect(chk_cov, "toggled", G_CALLBACK(on_launchpad_cover_toggled), shell);
+        gtk_box_pack_start(GTK_BOX(vbox_sm), chk_cov, FALSE, FALSE, 0);
+        add_spin_setting_row(vbox_sm, "Launchpad: Bottom Strip Left Uncovered, for Plank (0 – 400 px; unused with full-screen background):", 0, 400, 5,
                              shell->launchpad_bottom_free, G_CALLBACK(on_launchpad_free_spin), shell);
         add_spin_setting_row(vbox_sm, "Launchpad: Search Bar Width (160 – 700 px):", 160, 700, 10,
                              shell->launchpad_search_w, G_CALLBACK(on_launchpad_searchw_spin), shell);

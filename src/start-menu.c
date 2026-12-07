@@ -114,6 +114,21 @@ static gboolean fs_mac_look(UltimateShell *shell) {
     return shell && shell->start_style == START_STYLE_FULLSCREEN && shell->launchpad_mac;
 }
 
+/* Launchpad background: the window paints its own translucent fill, so the opacity setting is exact
+   whatever the GTK theme or other CSS rules do to window backgrounds. "lp-fill" = opacity % + 1 (0 = off). */
+static gboolean on_launchpad_bg_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
+    gint a = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "lp-fill"));
+    if (a <= 0) return FALSE;
+    GdkRGBA c = { 0.13, 0.13, 0.14, 1.0 };
+    gtk_style_context_lookup_color(gtk_widget_get_style_context(w), "theme_bg_color", &c);
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, (a - 1) / 100.0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+    return FALSE;
+}
+
 static void win10_fill_tiles(StartMenuUI *ui);
 static void win10_append_resize_menu(GtkWidget *menu, GAppInfo *app);
 static void win10_show_letter_picker(StartMenuUI *ui);
@@ -2976,10 +2991,20 @@ static void compute_fullscreen_menu_workarea(StartMenuUI *ui, GdkRectangle *out_
         }
     }
 
-    gint top_pad = 0;   /* the window manager keeps this window below the panel; nothing to compensate */
+    gint top_pad = 0;
     if (fs_mac_look(ui->shell) && ui->shell->mode == LAYOUT_MACOS) {
-        /* the bottom strip stays uncovered: Plank is always visible there and never hides because of this window */
-        bottom_edge = geom.y + geom.height - CLAMP(ui->shell->launchpad_bottom_free, 0, 400);
+        if (ui->shell->launchpad_cover_panel) {
+            /* full-screen background: this window sits below the panel and Plank (they are drawn on top of it),
+               so it covers the whole monitor; the content keeps clear of the panel strip */
+            top_pad     = MAX(0, top_edge - geom.y);
+            top_edge    = geom.y;
+            bottom_edge = geom.y + geom.height;
+            left_edge   = geom.x;
+            right_edge  = geom.x + geom.width;
+        } else {
+            /* the bottom strip stays uncovered: Plank is always visible there and never hides because of this window */
+            bottom_edge = geom.y + geom.height - CLAMP(ui->shell->launchpad_bottom_free, 0, 400);
+        }
     }
 
     out_rect->x      = left_edge;
@@ -4450,6 +4475,20 @@ void start_menu_rebuild_style(UltimateShell *shell) {
 
     g_object_set_data(G_OBJECT(ui->popup_win), "is-fullscreen-start",
                       GINT_TO_POINTER(sm_style_fullscreen(shell) ? 1 : 0));
+    {
+        gboolean lp_win = sm_style_fullscreen(shell) && !is_gnome;
+        gboolean lp_cover = fs_mac_look(shell) && shell->launchpad_cover_panel && shell->mode == LAYOUT_MACOS;
+        /* a normal (not popup-menu) window sits below the panel and Plank, so both stay visible over the Launchpad */
+        gtk_window_set_type_hint(GTK_WINDOW(ui->popup_win),
+                                 lp_cover ? GDK_WINDOW_TYPE_HINT_NORMAL : GDK_WINDOW_TYPE_HINT_POPUP_MENU);
+        gtk_widget_set_app_paintable(ui->popup_win, lp_win);
+        g_object_set_data(G_OBJECT(ui->popup_win), "lp-fill",
+                          GINT_TO_POINTER(lp_win ? CLAMP(shell->launchpad_bg_opacity, 0, 100) + 1 : 0));
+        if (!g_object_get_data(G_OBJECT(ui->popup_win), "lp-draw-connected")) {
+            g_signal_connect(ui->popup_win, "draw", G_CALLBACK(on_launchpad_bg_draw), NULL);
+            g_object_set_data(G_OBJECT(ui->popup_win), "lp-draw-connected", GINT_TO_POINTER(1));
+        }
+    }
     if (sm_style_fullscreen(shell)) {
         gtk_style_context_add_class(gtk_widget_get_style_context(ui->popup_win), "fullscreen-launchpad");
     } else {
