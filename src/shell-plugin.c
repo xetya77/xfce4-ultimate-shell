@@ -998,6 +998,35 @@ static void on_popup_win_size_allocate(GtkWidget *popup_win, GdkRectangle *alloc
     }
 }
 
+/* The window manager places a freshly mapped window itself (xfwm4: centred in the work area) and does
+   not always honour the position asked for before the map. A full-screen style menu that is smaller
+   than the work area (Launchpad with a free strip for Plank) then ended up shifted down, overlapping
+   Plank and leaving a gap under the panel. Once mapped, move it where it was meant to be. */
+static gboolean popup_force_position_cb(gpointer data) {
+    GtkWidget *win = data;
+    if (gtk_widget_get_visible(win)) {
+        gint fx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(win), "fs-x"));
+        gint fy = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(win), "fs-y"));
+        gtk_window_move(GTK_WINDOW(win), fx, fy);
+    }
+    g_object_unref(win);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_popup_configure_fix(GtkWidget *win, GdkEventConfigure *ev, gpointer data) {
+    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(win), "is-fullscreen-start")) != 1) return FALSE;
+    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(win), "fs-w")) <= 200 ||
+        GPOINTER_TO_INT(g_object_get_data(G_OBJECT(win), "fs-h")) <= 200) return FALSE;
+    gint fx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(win), "fs-x"));
+    gint fy = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(win), "fs-y"));
+    gint tries = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(win), "fs-fix-tries"));
+    if ((ev->x != fx || ev->y != fy) && tries < 8) {
+        g_object_set_data(G_OBJECT(win), "fs-fix-tries", GINT_TO_POINTER(tries + 1));
+        g_timeout_add(30, popup_force_position_cb, g_object_ref(win));
+    }
+    return FALSE;
+}
+
 /* =========================================================================
  * Animations
  * ========================================================================= */
@@ -1197,6 +1226,7 @@ static void on_popup_unmap_forget(GtkWidget *win, gpointer d) {
     }
     g_object_set_data(G_OBJECT(win), "anim-tx", NULL);
     g_object_set_data(G_OBJECT(win), "anim-ty", NULL);
+    g_object_set_data(G_OBJECT(win), "fs-fix-tries", NULL);
     g_object_set_data(G_OBJECT(win), "popup-anim", NULL);
     gtk_widget_set_opacity(win, 1.0);
     const gchar *cc = g_object_get_data(G_OBJECT(win), "close-class");
@@ -1253,6 +1283,7 @@ GtkWidget *shell_create_popup_window(GtkWidget *toggle_btn, gint width, gint hei
     g_signal_connect_after(win, "map", G_CALLBACK(on_popup_map_animate), toggle_btn);
     g_signal_connect(win, "unmap", G_CALLBACK(on_popup_unmap_forget), NULL);
     g_signal_connect(win, "size-allocate", G_CALLBACK(on_popup_win_size_allocate), toggle_btn);
+    g_signal_connect(win, "configure-event", G_CALLBACK(on_popup_configure_fix), NULL);
 
     return win;
 }
