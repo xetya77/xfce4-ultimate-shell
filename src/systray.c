@@ -2057,6 +2057,8 @@ typedef struct {
     gint64   secs_to_empty;
     gint64   secs_to_full;
     gdouble  health;            /* 0 = unknown, else % of design capacity */
+    gdouble  energy_wh;         /* energy now stored in the battery, Wh (0 = unknown) */
+    gdouble  rate_w;            /* power into (charging) / out of (discharging) the battery, W */
 } PwrInfo;
 
 static PwrInfo  g_pwr = { FALSE, 100.0, PWR_STATE_UNKNOWN, 0, 0, 0.0 };
@@ -2085,12 +2087,13 @@ static gint64 pwr_read_num(const gchar *dir, const gchar *file, gint64 dflt) {
 }
 
 static void power_read_sysfs(PwrInfo *out) {
-    PwrInfo info = { FALSE, 100.0, PWR_STATE_UNKNOWN, 0, 0, 0.0 };
+    PwrInfo info = { FALSE, 100.0, PWR_STATE_UNKNOWN, 0, 0, 0.0, 0.0, 0.0 };
     GDir *dir = g_dir_open("/sys/class/power_supply", 0, NULL);
     if (!dir) { *out = info; return; }
 
     gboolean ac_online = FALSE;
     gint64 sum_now = 0, sum_full = 0, sum_design = 0, sum_power = 0;
+    gdouble sum_wh = 0.0, sum_w = 0.0;
     gdouble cap_sum = 0; gint cap_n = 0;
     gboolean any_charging = FALSE, any_discharging = FALSE, any_not_charging = FALSE, all_full = TRUE;
 
@@ -2111,16 +2114,27 @@ static void power_read_sysfs(PwrInfo *out) {
                 gint64 full = pwr_read_num(d, "energy_full", -1);
                 gint64 des  = pwr_read_num(d, "energy_full_design", -1);
                 gint64 pw   = pwr_read_num(d, "power_now", -1);
+                gboolean charge_based = FALSE;
                 if (now < 0 || full <= 0) {
                     now  = pwr_read_num(d, "charge_now", -1);
                     full = pwr_read_num(d, "charge_full", -1);
                     des  = pwr_read_num(d, "charge_full_design", -1);
                     pw   = pwr_read_num(d, "current_now", -1);
+                    charge_based = TRUE;
                 }
                 if (now >= 0 && full > 0) {
                     sum_now += now; sum_full += full;
                     if (des > 0) sum_design += des;
                     if (pw > 0) sum_power += pw;
+                    /* Wh and W: energy_now / power_now are µWh / µW; charge_now / current_now (µAh / µA) need the voltage */
+                    gdouble volt = (gdouble)pwr_read_num(d, "voltage_now", -1);   /* µV */
+                    if (!charge_based) {
+                        sum_wh += (gdouble)now / 1e6;
+                        if (pw > 0) sum_w += (gdouble)pw / 1e6;
+                    } else if (volt > 0) {
+                        sum_wh += (gdouble)now * volt / 1e12;
+                        if (pw > 0) sum_w += (gdouble)pw * volt / 1e12;
+                    }
                 }
                 gint64 cap = pwr_read_num(d, "capacity", -1);
                 if (cap >= 0) { cap_sum += CLAMP(cap, 0, 100); cap_n++; }
@@ -2139,6 +2153,8 @@ static void power_read_sysfs(PwrInfo *out) {
     }
     g_dir_close(dir);
 
+    info.energy_wh = sum_wh;
+    info.rate_w    = sum_w;
     if (info.has_battery) {
         if (sum_full > 0) info.percent = CLAMP(100.0 * (gdouble)sum_now / (gdouble)sum_full, 0.0, 100.0);
         else if (cap_n > 0) info.percent = cap_sum / cap_n;
@@ -2180,6 +2196,13 @@ static void pwr_apply_upower_props(GVariant *dict) {
     g_variant_lookup(dict, "Percentage", "d", &pct);
     g_variant_lookup(dict, "TimeToEmpty", "x", &tte);
     g_variant_lookup(dict, "TimeToFull", "x", &ttf);
+    {
+        gdouble en = g_pwr.energy_wh, rate = g_pwr.rate_w;
+        g_variant_lookup(dict, "Energy", "d", &en);          /* Wh */
+        g_variant_lookup(dict, "EnergyRate", "d", &rate);    /* W  */
+        g_pwr.energy_wh = en;
+        g_pwr.rate_w    = rate;
+    }
     if (g_variant_lookup(dict, "State", "u", &state)) {
         switch (state) {
             case 1:  g_pwr.state = PWR_STATE_CHARGING;     break;
@@ -2474,13 +2497,79 @@ static gchar *pwr_since_unplug_text(void) {
     return r;
 }
 
+/* ---- power while charging: watts now, and the energy put into the battery this charge ----
+   (battery side: what the charger delivers from the wall is somewhat higher, charger losses) */
+static gint64   g_chg_start_epoch = 0, g_chg_end_epoch = 0;
+static gdouble  g_chg_start_wh = 0.0, g_chg_end_wh = 0.0, g_chg_integrated_wh = 0.0;
+static gint64   g_chg_last_tick_us = 0;
+static gboolean g_chg_active = FALSE;
+
+static void pwr_track_charge(void) {
+    if (!g_pwr.has_battery) return;
+    gint64 now_us = g_get_real_time();
+    gint64 now = now_us / G_USEC_PER_SEC;
+    if (g_pwr.state == PWR_STATE_CHARGING) {
+        if (!g_chg_active) {
+            g_chg_active = TRUE;
+            g_chg_start_epoch = now;
+            g_chg_start_wh = g_pwr.energy_wh;
+            g_chg_integrated_wh = 0.0;
+        } else if (g_chg_last_tick_us > 0) {
+            gdouble dt_s = MIN((gdouble)(now_us - g_chg_last_tick_us) / 1e6, 120.0);
+            g_chg_integrated_wh += g_pwr.rate_w * dt_s / 3600.0;
+        }
+        g_chg_last_tick_us = now_us;
+        g_chg_end_epoch = now;
+        g_chg_end_wh = g_pwr.energy_wh;
+    } else if (g_pwr.state == PWR_STATE_DISCHARGING) {
+        g_chg_active = FALSE;
+        g_chg_start_epoch = g_chg_end_epoch = 0;
+    } else {
+        g_chg_active = FALSE;                    /* full / held: keep the finished session to show */
+    }
+}
+
+static gchar *pwr_energy_fmt(gdouble wh) {
+    return wh >= 1000.0 ? g_strdup_printf("%.3f kWh", wh / 1000.0)
+                        : g_strdup_printf("%.1f Wh (%.4f kWh)", wh, wh / 1000.0);
+}
+
+static gchar *pwr_charge_text(void) {
+    if (!g_pwr.has_battery) return NULL;
+    GString *s = g_string_new(NULL);
+    if (g_pwr.state == PWR_STATE_CHARGING && g_pwr.rate_w > 0.05)
+        g_string_append_printf(s, "Charging at %.1f W", g_pwr.rate_w);
+    else if (g_pwr.state == PWR_STATE_DISCHARGING && g_pwr.rate_w > 0.05)
+        g_string_append_printf(s, "Using %.1f W", g_pwr.rate_w);
+    if (g_chg_start_epoch > 0 && g_pwr.state != PWR_STATE_DISCHARGING) {
+        gdouble added = g_chg_end_wh - g_chg_start_wh;
+        if (g_chg_start_wh <= 0.0 || added <= 0.0) added = g_chg_integrated_wh;
+        gint64 end_t = g_pwr.state == PWR_STATE_CHARGING ? g_get_real_time() / G_USEC_PER_SEC : g_chg_end_epoch;
+        gint64 secs = end_t - g_chg_start_epoch;
+        if (added > 0.01 && secs >= 30) {
+            gchar *e = pwr_energy_fmt(added);
+            gchar *t = pwr_format_time(secs);
+            if (s->len) g_string_append_c(s, '\n');
+            g_string_append_printf(s, "%s %s in %s", g_pwr.state == PWR_STATE_CHARGING ? "Added this charge:" : "Last charge:",
+                                   e, t ? t : "");
+            g_free(e); g_free(t);
+        }
+    }
+    if (!s->len) { g_string_free(s, TRUE); return NULL; }
+    return g_string_free(s, FALSE);
+}
+
 /* the tooltip is built when it is shown, so the elapsed time is always current */
 static gboolean on_bat_query_tooltip(GtkWidget *w, gint x, gint y, gboolean kb, GtkTooltip *tip, gpointer data) {
     if (!g_bat_tip_base) return FALSE;
     gchar *since = pwr_since_unplug_text();
-    gchar *full = since ? g_strdup_printf("%s\n%s", g_bat_tip_base, since) : g_strdup(g_bat_tip_base);
-    gtk_tooltip_set_text(tip, full);
-    g_free(full); g_free(since);
+    gchar *chg = pwr_charge_text();
+    GString *full = g_string_new(g_bat_tip_base);
+    if (since) g_string_append_printf(full, "\n%s", since);
+    if (chg)   g_string_append_printf(full, "\n%s", chg);
+    gtk_tooltip_set_text(tip, full->str);
+    g_string_free(full, TRUE);
+    g_free(since); g_free(chg);
     return TRUE;
 }
 
@@ -2568,6 +2657,7 @@ static void power_render(SystrayWidget *tray) {
     }
 
     pwr_track_unplug(tray);
+    pwr_track_charge();
 
     gint pct = (gint)(g_pwr.percent + 0.5);
     const gchar *icon;
@@ -2655,6 +2745,12 @@ static void power_render(SystrayWidget *tray) {
             if (det->len) g_string_append(det, "\n");
             g_string_append(det, since);
             g_free(since);
+        }
+        gchar *chgtxt = pwr_charge_text();
+        if (chgtxt) {
+            if (det->len) g_string_append(det, "\n");
+            g_string_append(det, chgtxt);
+            g_free(chgtxt);
         }
         if (g_pwr.health > 0.0) {
             if (det->len) g_string_append(det, "\n");

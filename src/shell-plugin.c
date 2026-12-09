@@ -359,6 +359,7 @@ static void save_settings_to_xfconf(UltimateShell *shell) {
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/clock_date_weight", shell->clock_date_weight);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/clock_24h", shell->clock_24h);
     xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/clock_show_seconds", shell->clock_show_seconds);
+    xfconf_channel_set_bool(shell->channel, "/plugins/ultimateshell/clock_hide_on_desktop", shell->clock_hide_on_desktop);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/clock_date_fmt", shell->clock_date_fmt);
     xfconf_channel_set_int(shell->channel, "/plugins/ultimateshell/clock_line_spacing", shell->clock_line_spacing);
     xfconf_channel_set_string(shell->channel, "/plugins/ultimateshell/clock_date_custom", shell->clock_date_custom ? shell->clock_date_custom : "");
@@ -570,6 +571,7 @@ static void load_settings_from_xfconf(UltimateShell *shell) {
     shell->clock_date_weight = shell->channel ? xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/clock_date_weight", 400) : 400;
     shell->clock_24h = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/clock_24h", FALSE) : FALSE;
     shell->clock_show_seconds = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/clock_show_seconds", FALSE) : FALSE;
+    shell->clock_hide_on_desktop = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/clock_hide_on_desktop", FALSE) : FALSE;
     shell->clock_date_fmt = shell->channel ? xfconf_channel_get_int(shell->channel, "/plugins/ultimateshell/clock_date_fmt", 5) : 5;   /* new: your language's date */
     shell->clock_date_custom = shell->channel ? xfconf_channel_get_string(shell->channel, "/plugins/ultimateshell/clock_date_custom", "%a %-d %b") : g_strdup("%a %-d %b");
     shell->clock_mac_show_day  = shell->channel ? xfconf_channel_get_bool(shell->channel, "/plugins/ultimateshell/clock_mac_show_day", TRUE) : TRUE;
@@ -2738,6 +2740,12 @@ static void on_clock_fmt_changed(GtkComboBox *combo, UltimateShell *shell) {
 static void on_clock_24h_toggled(GtkToggleButton *btn, UltimateShell *shell) {
     shell->clock_24h = gtk_toggle_button_get_active(btn);
     clock_widget_rebuild_style(shell);
+    save_settings_to_xfconf(shell);
+}
+
+static void on_clock_hide_desktop_toggled(GtkToggleButton *btn, UltimateShell *shell) {
+    shell->clock_hide_on_desktop = gtk_toggle_button_get_active(btn);
+    clock_widget_update_desktop_visibility(shell);
     save_settings_to_xfconf(shell);
 }
 
@@ -5648,6 +5656,11 @@ static void on_configure_plugin(XfcePanelPlugin *plugin, UltimateShell *shell) {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(csec_chk), shell->clock_show_seconds);
     g_signal_connect(csec_chk, "toggled", G_CALLBACK(on_clock_sec_toggled), shell);
     gtk_box_pack_start(GTK_BOX(vbox_clk), csec_chk, FALSE, FALSE, 0);
+
+    GtkWidget *chide_chk = gtk_check_button_new_with_label("Hide the Panel Date & Time while the Desktop is shown (no window open on it)");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chide_chk), shell->clock_hide_on_desktop);
+    g_signal_connect(chide_chk, "toggled", G_CALLBACK(on_clock_hide_desktop_toggled), shell);
+    gtk_box_pack_start(GTK_BOX(vbox_clk), chide_chk, FALSE, FALSE, 0);
 
     {
         GtkWidget *dr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);

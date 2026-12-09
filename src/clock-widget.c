@@ -23,6 +23,7 @@ typedef struct {
     GtkWidget     *notif_empty;
     GtkWidget     *dnd_switch;
     guint          timer_id;
+    guint          desktop_idle;       /* pending visibility re-check */
     GTimeZone     *tz;
     GFileMonitor  *tz_mon;
 } ClockWidget;
@@ -675,6 +676,68 @@ static gboolean clock_relayout_idle(gpointer data) {
 static void on_clock_btn_map(GtkWidget *w, gpointer data) { g_idle_add(clock_relayout_idle, data); }
 static void on_clock_lbl_style(GtkWidget *w, gpointer data) { gtk_widget_queue_resize(w); }
 
+/* ---- hide the panel clock while the desktop is shown (for a desktop date/time widget) ----
+   "Desktop shown" = no ordinary window (normal / dialog / utility, listed in the task list) is visible on
+   the active workspace, or the desktop was shown with "show desktop". Widgets such as conky, docks and
+   the panel itself do not count as windows. */
+static gboolean clock_on_desktop(void) {
+    WnckScreen *scr = wnck_screen_get_default();
+    if (!scr) return FALSE;
+    if (wnck_screen_get_showing_desktop(scr)) return TRUE;
+    WnckWorkspace *ws = wnck_screen_get_active_workspace(scr);
+    for (GList *l = wnck_screen_get_windows(scr); l; l = l->next) {
+        WnckWindow *win = WNCK_WINDOW(l->data);
+        if (wnck_window_is_skip_tasklist(win)) continue;
+        WnckWindowType t = wnck_window_get_window_type(win);
+        if (t != WNCK_WINDOW_NORMAL && t != WNCK_WINDOW_DIALOG && t != WNCK_WINDOW_UTILITY) continue;
+        if (wnck_window_is_minimized(win)) continue;
+        if (ws && !wnck_window_is_on_workspace(win, ws)) continue;
+        return FALSE;                                   /* an application window is open here */
+    }
+    return TRUE;
+}
+
+static void clock_apply_desktop_visibility(ClockWidget *cw) {
+    if (!cw || !GTK_IS_WIDGET(cw->btn)) return;
+    gboolean hide = cw->shell->clock_hide_on_desktop && clock_on_desktop();
+    if (gtk_widget_get_visible(cw->btn) == !hide) return;
+    if (hide) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cw->btn), FALSE);   /* close the calendar flyout */
+    gtk_widget_set_visible(cw->btn, !hide);
+}
+
+static gboolean clock_desktop_idle(gpointer data) {
+    ClockWidget *cw = data;
+    cw->desktop_idle = 0;
+    clock_apply_desktop_visibility(cw);
+    return G_SOURCE_REMOVE;
+}
+
+static void clock_desktop_schedule(ClockWidget *cw) {
+    if (!cw->desktop_idle) cw->desktop_idle = g_idle_add(clock_desktop_idle, cw);
+}
+
+static void on_clock_scr_changed(WnckScreen *scr, gpointer win_or_data, gpointer data) { clock_desktop_schedule(data); }
+static void on_clock_scr_simple(WnckScreen *scr, gpointer data) { clock_desktop_schedule(data); }
+static void on_clock_win_state(WnckWindow *w, WnckWindowState changed, WnckWindowState nw, gpointer data) { clock_desktop_schedule(data); }
+static void on_clock_win_ws(WnckWindow *w, gpointer data) { clock_desktop_schedule(data); }
+
+static void clock_hook_window(ClockWidget *cw, WnckWindow *w) {
+    g_signal_connect(w, "state-changed", G_CALLBACK(on_clock_win_state), cw);
+    g_signal_connect(w, "workspace-changed", G_CALLBACK(on_clock_win_ws), cw);
+}
+
+static void on_clock_win_opened(WnckScreen *scr, WnckWindow *w, gpointer data) {
+    clock_hook_window(data, w);
+    clock_desktop_schedule(data);
+}
+
+/* other code (layout changes) may show the clock again: check once more afterwards */
+static void on_clock_btn_show(GtkWidget *w, gpointer data) { clock_desktop_schedule(data); }
+
+void clock_widget_update_desktop_visibility(UltimateShell *shell) {
+    if (g_clock_widget) clock_apply_desktop_visibility(g_clock_widget);
+}
+
 GtkWidget *clock_widget_new(UltimateShell *shell) {
     ClockWidget *cw = g_new0(ClockWidget, 1);
     g_clock_widget = cw;
@@ -708,5 +771,19 @@ GtkWidget *clock_widget_new(UltimateShell *shell) {
     g_signal_connect(cw->btn, "toggled", G_CALLBACK(on_clock_toggled), cw);
     g_signal_connect(cw->btn, "map", G_CALLBACK(on_clock_btn_map), cw);
     g_signal_connect(cw->panel_time_lbl, "style-updated", G_CALLBACK(on_clock_lbl_style), NULL);
+
+    {   /* follow the windows: opened / closed / minimised / moved to another workspace */
+        WnckScreen *scr = wnck_screen_get_default();
+        if (scr) {
+            for (GList *l = wnck_screen_get_windows(scr); l; l = l->next) clock_hook_window(cw, WNCK_WINDOW(l->data));
+            g_signal_connect(scr, "window-opened", G_CALLBACK(on_clock_win_opened), cw);
+            g_signal_connect(scr, "window-closed", G_CALLBACK(on_clock_scr_changed), cw);
+            g_signal_connect(scr, "active-window-changed", G_CALLBACK(on_clock_scr_changed), cw);
+            g_signal_connect(scr, "active-workspace-changed", G_CALLBACK(on_clock_scr_changed), cw);
+            g_signal_connect(scr, "showing-desktop-changed", G_CALLBACK(on_clock_scr_simple), cw);
+        }
+    }
+    g_signal_connect(cw->btn, "show", G_CALLBACK(on_clock_btn_show), cw);
+    clock_desktop_schedule(cw);
     return cw->btn;
 }

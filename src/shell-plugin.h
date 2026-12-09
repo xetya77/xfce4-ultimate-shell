@@ -131,6 +131,7 @@ typedef struct {
     gint                   clock_date_weight;
     gboolean               clock_24h;
     gboolean               clock_show_seconds;
+    gboolean               clock_hide_on_desktop;   /* hide the panel date/time while no window is open on the desktop */
     gint                   clock_date_fmt;
     gint                   clock_line_spacing;
     gchar                 *clock_date_custom;   /* strftime text for "Custom" */
